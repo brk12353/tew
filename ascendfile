@@ -8698,39 +8698,23 @@ local Ascend = (function()
 		return window
 	end
 
-	local SlideShown = UDim2.fromScale(0.5, 0.5)
-	local SlideHidden = UDim2.new(0.5, 0, 0.5, 12)
-
 	function Window:SetVisible(state)
 		if self.Destroyed then
 			return
 		end
 		state = state == true
-		if self.Visible == state and self.Shell.Visible == state then
+		if self.Applied == state then
 			return
 		end
+		self.Applied = state
 		self.Visible = state
-		self.AnimToken += 1
-		local token = self.AnimToken
-		local canvas = self.Canvas
 		if #Library.PopoverStack > 0 then
 			Library:_CloseAllPopovers()
 		end
+		self.Shell.Visible = state
 		if state then
-			if not self.Shell.Visible then
-				canvas.Position = SlideHidden
-				self.Shell.Visible = true
-			end
-			Tween(canvas, { Position = SlideShown }, 0.22, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
 			self:_SetBubble(false)
 		else
-			Tween(canvas, { Position = SlideHidden }, 0.11, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
-			task.delay(0.12, function()
-				if self.AnimToken == token and not self.Destroyed then
-					self.Shell.Visible = false
-					canvas.Position = SlideShown
-				end
-			end)
 			if self.SearchBox:IsFocused() then
 				self.SearchBox:ReleaseFocus()
 			end
