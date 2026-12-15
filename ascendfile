@@ -8768,6 +8768,9 @@ local function seq(a,b,c,d)
 end
 local function gui(name, order)
     local g = make("ScreenGui",nil,{Name=name,IgnoreGuiInset=true,ResetOnSpawn=false,DisplayOrder=order,ZIndexBehavior=Enum.ZIndexBehavior.Sibling})
+    if name=="AscendStartup" or name=="AscendVisualOverlay" then
+        pcall(function() g.ScreenInsets=Enum.ScreenInsets.None g.ClipToDeviceSafeArea=false g.SafeAreaCompatibility=Enum.SafeAreaCompatibility.None end)
+    end
     g.Parent=ctx.GuiParent or player:WaitForChild("PlayerGui")
     return g
 end
@@ -9369,7 +9372,7 @@ local function updateOverlay(dt,speed)
     if not o then return end
     local cam=workspace.CurrentCamera
     if not cam then return end
-    local size=cam.ViewportSize
+    local size=o.gui.AbsoluteSize
     local c=effectColor("SpeedLines")
     local power=math.clamp((speed-9)/33,0,1)
     for i,f in ipairs(o.lines) do
@@ -9417,15 +9420,70 @@ local function preparePortrait(source)
     rig.Archivable=true
     return rig
 end
+-- Avoid rendering a second, newly reshaped character on touch devices.
+local function portraitKey(model)
+    local rows={}
+    for _,v in ipairs(model:GetDescendants()) do
+        if v:FindFirstAncestorOfClass("Tool") then continue end
+        local key
+        if v:IsA("BasePart") then
+            key=tostring(v.Size).."/"..tostring(v.Transparency).."/"..tostring(v.Color)
+            if v:IsA("MeshPart") then key..="/"..v.MeshId.."/"..v.TextureID end
+        elseif v:IsA("SpecialMesh") then key=v.MeshId.."/"..v.TextureId.."/"..tostring(v.Scale)
+        elseif v:IsA("Shirt") then key=v.ShirtTemplate
+        elseif v:IsA("Pants") then key=v.PantsTemplate
+        elseif v:IsA("ShirtGraphic") then key=v.Graphic
+        elseif v:IsA("Decal") then key=v.Texture
+        elseif v:IsA("Accessory") then key=v.Name end
+        if key then table.insert(rows,v.ClassName.."/"..v.Name.."/"..key) end
+    end
+    table.sort(rows)
+    return table.concat(rows,"|")
+end
+local function samePortrait(live,cached)
+    return portraitKey(live)==portraitKey(cached)
+end
+local function showProfile(s,vp)
+    if s.profileOnly then return end
+    s.profileOnly=true
+    s.bones=nil
+    vp.Visible=false
+    vp.CurrentCamera=nil
+    vp:ClearAllChildren()
+    s.backup.ZIndex=3
+    s.backup.Image="rbxthumb://type=Avatar&id="..player.UserId.."&w=420&h=420"
+    s.backup.Visible=true
+end
+
 local function portrait(s,vp)
     local function current() return kit.Alive and intro==s and not s.closing end
+    local mobile=input.TouchEnabled
+    if mobile and introCache then
+        local live=resolve(player.Character)
+        if not live or not samePortrait(live,introCache) then
+            showProfile(s,vp)
+            return
+        end
+        task.wait(.18)
+        if not current() then return end
+        if not live.Parent or not samePortrait(live,introCache) then
+            showProfile(s,vp)
+            return
+        end
+    end
     local rig
     for attempt=1,32 do
         if not current() then return end
         local char=player.Character
         local source=resolve(char)
         rig=preparePortrait(source) or (source~=char and preparePortrait(char)) or preparePortrait(introCache)
-        if rig then break end
+        if rig then
+            local neck=rig:FindFirstChild("Neck",true)
+            if attempt==32 or (neck and ((neck:IsA("JointInstance") and neck.Part0 and neck.Part1)
+                or (neck:IsA("AnimationConstraint") and neck.Attachment0 and neck.Attachment1))) then break end
+            rig:Destroy()
+            rig=nil
+        end
         task.wait(.09)
     end
     if not rig and current() then
@@ -9497,27 +9555,90 @@ local function portrait(s,vp)
     vp.CurrentCamera=s.camera
     rig.Parent=make("WorldModel",vp)
     s.bones=bones
-    s.avatarStart=math.max(s.time,.76)
+    s.avatarStart=s.time
+    task.spawn(function()
+        pcall(function() service("ContentProvider"):PreloadAsync({rig}) end)
+        if current() then s.rigReady=true end
+    end)
 end
 local function ease(t)
     t=math.clamp(t,0,1)
     return t*t*(3-2*t)
 end
+local function bindGaze(s)
+    local g={x=0,y=0,chest=0,ignoreUntil=0}
+    s.gaze=g
+    local kind=Enum.UserInputType
+    local function point(e)
+        if e.UserInputType==kind.Touch then
+            if g.touch~=e then return end
+        elseif (e.UserInputType~=kind.MouseMovement and e.UserInputType~=kind.MouseButton1)
+            or g.touch or s.time<g.ignoreUntil then return end
+        g.target=e.Position
+        g.release=nil
+    end
+    connect(input.InputBegan,function(e)
+        if e.UserInputType==kind.Touch and not g.touch then g.touch=e end
+        point(e)
+    end,introConnections)
+    connect(input.InputChanged,point,introConnections)
+    connect(input.InputEnded,function(e)
+        if g.touch==e then
+            g.touch=nil
+            g.release=s.time+.65
+            g.ignoreUntil=s.time+1
+        end
+    end,introConnections)
+    connect(input.WindowFocusReleased,function()
+        g.touch,g.release,g.target=nil,nil,nil
+    end,introConnections)
+    if input.MouseEnabled and input:GetLastInputType()~=kind.Touch then
+        local inset=service("GuiService"):GetGuiInset()
+        g.target=input:GetMouseLocation()-inset
+    end
+end
+
+local function updateGaze(s,dt,weight)
+    local g=s.gaze
+    if g.release and s.time>=g.release then g.target,g.release=nil,nil end
+    local tx,ty=0,0
+    if g.target and not s.closing and weight>0 then
+        local pos,size=s.vp.AbsolutePosition,s.vp.AbsoluteSize
+        local dx=(g.target.X-pos.X-size.X*.5)/math.max(1,size.X*.52)
+        local dy=(pos.Y+size.Y*.23-g.target.Y)/math.max(1,size.Y*.46)
+        tx=dx/math.sqrt(1+dx*dx)
+        ty=dy/math.sqrt(1+dy*dy)
+    end
+    local a=1-math.exp(-dt*(g.target and 10 or 6))
+    g.x+=(tx-g.x)*a
+    g.y+=(ty-g.y)*a
+    g.chest+=(tx-g.chest)*(1-math.exp(-dt*4.4))
+    return g.x*weight,g.y*weight,g.chest*weight
+end
+
 local function posePortrait(s)
     local bones=s.bones
     if not bones then return end
-    local elapsedPose=math.max(0,s.time-s.avatarStart)
-    local t=settings.ReduceMotion and 4 or elapsedPose
+    if not s.gaze then bindGaze(s) end
+    local dt=math.clamp(s.time-(s.lastPoseTime or s.time),0,.08)
+    s.lastPoseTime=s.time
     local d=s.dims
     local viewport=s.base.AbsoluteSize
     local portraitMode=viewport.X<viewport.Y*1.06
     local size=s.vp.AbsoluteSize
+    if size.X<2 or size.Y<2 then return end
+    -- Keep the first step visible through cold loads, splash fade and long frames.
+    if s.time>=math.max(1.15,s.avatarStart) and (s.rigReady or s.time>=s.avatarStart+2) then
+        s.poseTime=(s.poseTime or 0)+dt
+    end
+    local t=settings.ReduceMotion and 4 or (s.poseTime or 0)
     local distance=math.max(d.Y,d.X*size.Y/math.max(1,size.X))*2.34+d.Z*.5
     if s.lastDistance~=distance then
         s.camera.CFrame=CFrame.new(0,0,distance)
         s.lastDistance=distance
     end
     local function ramp(a,b) return ease((t-a)/(b-a)) end
+    local lookX,lookY,follow=updateGaze(s,dt,settings.ReduceMotion and 0 or ramp(3.38,3.87))
     local walk=1-ramp(1.06,1.77)
     local phase=math.min(t,1.79)*math.pi*2.24-.44
     local stride=math.sin(phase)*walk
@@ -9528,8 +9649,8 @@ local function posePortrait(s)
     local chestLook=ramp(1.2,1.86)-ramp(2.46,3.18)
     local nod=ramp(2.74,3.02)-ramp(3.02,3.38)
     local breath=math.sin(t*1.83)*(1-walk)
-    local yaw=(portraitMode and -.18 or -.42)*(1-ramp(.94,1.84))-.105*ramp(1,1.82)
-    local lean=portraitMode and .04 or .255
+    local yaw=(portraitMode and -.36 or -.42)*(1-ramp(.94,1.84))-.105*ramp(1,1.82)
+    local lean=portraitMode and .15 or .255
     local travel=math.max(0,1-t/1.8)
     travel=travel*travel*(1.64-.64*travel)
     local x=d.Y*(lean*travel+.022*shift-.009*settle)
@@ -9558,12 +9679,13 @@ local function posePortrait(s)
                 pitch=.105+.23*walk+.065*math.max(0,-side*stride)
             elseif name=="UpperTorso" or name=="Torso" then
                 pitch=-.064*walk-.052*settle+.016*breath-(portraitMode and .065 or 0)*chestLook
-                turn=.10*stride-(portraitMode and .025 or .235)*chestLook+.016*breath
+                turn=.10*stride-(portraitMode and .105 or .235)*chestLook+.016*breath
+                if name=="UpperTorso" then turn+=.095*follow end
                 roll=-.046*shift-.021*chestLook
             elseif name=="Head" then
-                turn=.105*ramp(1.9,2.8)-(portraitMode and .04 or .61)*headLook-.068*stride
-                pitch=-.021*stepWeight-(portraitMode and .39 or .09)*headLook-.105*nod+.008*breath
-                roll=.049*headLook+.021*shift
+                turn=.105*ramp(1.9,2.8)-(portraitMode and .22 or .61)*headLook-.068*stride+.55*lookX
+                pitch=-.021*stepWeight-(portraitMode and .39 or .09)*headLook-.105*nod+.008*breath+.28*lookY
+                roll=.049*headLook+.021*shift-.026*lookX
             end
             if pitch~=0 or turn~=0 or roll~=0 then
                 local pivot=node.pivot
@@ -9587,7 +9709,6 @@ local function openIntro()
     if not kit.Alive then return end
     closeIntro(true); introVersion=introVersion+1
     local g=gui("AscendStartup",2147483647)
-    pcall(function() g.ScreenInsets=Enum.ScreenInsets.None g.ClipToDeviceSafeArea=false g.SafeAreaCompatibility=Enum.SafeAreaCompatibility.None end)
     local base=frame(g,{Size=UDim2.fromScale(1,1),BackgroundColor3=Color3.fromRGB(5,5,7),BorderSizePixel=0,Active=true,ClipsDescendants=true})
     local bg=frame(base,{Size=UDim2.fromScale(1,1),BackgroundColor3=Color3.fromRGB(21,22,26),BorderSizePixel=0,ClipsDescendants=true})
     make("UIGradient",bg,{Rotation=0,Color=ColorSequence.new({ColorSequenceKeypoint.new(0,Color3.fromRGB(5,5,7)),ColorSequenceKeypoint.new(.48,Color3.fromRGB(12,13,17)),ColorSequenceKeypoint.new(1,Color3.fromRGB(23,24,29))})})
@@ -9702,7 +9823,7 @@ emblem(splash,.5,.5,86)
     s.allFade=capture(base); table.insert(s.allFade,{base,"BackgroundTransparency",0})
     s.panelFade=capture(panel)
     for _,item in ipairs(s.panelFade) do item[1][item[2]]=1 end
-    task.defer(function() if intro==s then pcall(portrait,s,vp) end end)
+    task.defer(function() if intro==s then local ok=pcall(portrait,s,vp) if intro==s and not s.closing and (not ok or not s.bones) then showProfile(s,vp) end end end)
 end
 local function updateIntro(dt)
     local s=intro; if not s then return end
