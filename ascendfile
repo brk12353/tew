@@ -8692,7 +8692,7 @@ local pending, lastBuild, removing = false, -10, nil
 local failedCharacter, failedModel, failedRoot
 local spawnFX, spawnPending, spawnDeadline
 local seenCharacter=player.Character~=nil
-local file = "AscendVisualsV7.json"
+local file = "AscendVisuals.json"
 local themes = {Glacier = Color3.fromRGB(77, 222, 255), Amethyst = Color3.fromRGB(175, 119, 255), Jade = Color3.fromRGB(83, 255, 183), Ember = Color3.fromRGB(255, 125, 83), Pearl = Color3.fromRGB(224, 233, 255)}
 local choices = {Theme = {"Glacier", "Amethyst", "Jade", "Ember", "Pearl", "Custom", "Rainbow"}, AuraStyle = {"Astral", "Solar", "Mist", "Rift"}, Grade = {"Off", "Glacier", "Noir", "Dusk"}, RespawnStyle = {"Phoenix", "Astral", "Rift"}}
 local defaults = {Intro = true, ReduceMotion = false, Theme = "Glacier", Ribbons = false, Relics = false, Echoes = false, Landing = false, Footsteps = false, Aura = false, AuraStyle = "Astral", Grade = "Off", SpeedLines = false, Cursor = false, Intensity = 65, Dash = false, Sigil = false, Respawn = false, RespawnStyle = "Phoenix", Custom = {77, 222, 255}}
