@@ -9784,6 +9784,16 @@ do
         local motion=settings.ReduceMotion and .15 or 1
         local lift=sin(pulse)*motion
         local goal=dawn.origin(cf)
+        if m.style=="Angelic" then
+            local torso=visual and (visual:FindFirstChild("UpperTorso") or visual:FindFirstChild("Torso"))
+            if torso and torso:IsA("BasePart") then
+                local back=torso.CFrame:PointToObjectSpace(goal.Position)
+                local depth=math.max(torso.Size.Z*.5,back.Z)+.32*k
+                goal=torso.CFrame*CFrame.new(0,math.clamp(back.Y,0,torso.Size.Y*.18),depth)
+            else
+                goal=goal*CFrame.new(0,0,.32*k)
+            end
+        end
         m.base=goal
         m.p.CFrame=m.base
         for _,a in ipairs(m.parts) do
@@ -9794,7 +9804,7 @@ do
                 local shade=tint:Lerp(white,.6)
                 a.mesh.VertexColor=V(shade.R,shade.G,shade.B)*1.55
             else
-                a.p.CFrame=m.base*CFrame.new(.06*s,.03,.19)*CFrame.Angles(0,-s*(.28+.19*cos(pulse-.43)*motion+.24*power),s*(.37+.23*lift))*CFrame.new(1.95*s*k,-.02,-.07)*a.rot
+                a.p.CFrame=m.base*CFrame.new(.06*s,.03,.19)*CFrame.Angles(0,-s*(.38+.15*cos(pulse-.43)*motion+.24*power),s*(.37+.23*lift))*CFrame.new(1.95*s*k,-.02,-.07)*a.rot
                 a.mesh.Scale=a.info.scale*k
                 a.p.Color=tint:Lerp(white,.64)
                 a.mesh.VertexColor=V(1.52,1.52,1.52)
@@ -12543,12 +12553,6 @@ do
             AnchorPoint=Vector2.new(.5,.5),BackgroundTransparency=1,ZIndex=window.Shell.ZIndex+1,Parent=window.Gui,
         })
         Round(cover,10)
-        local shade=Create("UIGradient",{
-            Rotation=90,Transparency=NumberSequence.new({
-                NumberSequenceKeypoint.new(0,0),NumberSequenceKeypoint.new(.72,.04),
-                NumberSequenceKeypoint.new(1,.34)
-            }),Parent=cover,
-        })
         local edge=Create("Frame",{
             Name="Glint",AnchorPoint=Vector2.new(.5,.5),Position=UDim2.fromScale(.5,0),
             Size=UDim2.new(1,0,0,1),BackgroundColor3=Color3.new(1,1,1),Parent=cover,
@@ -12558,12 +12562,18 @@ do
                 NumberSequenceKeypoint.new(0,1),NumberSequenceKeypoint.new(.5,0),NumberSequenceKeypoint.new(1,1)
             }),Parent=edge,
         })
-        local motion={cover=cover,edge=edge,tint=tint,shade=shade}
+        local motion={cover=cover,edge=edge,tint=tint}
         window._motionLayer=motion
         return motion
     end
 
     Contact.stopWindowMotion=function(window)
+        if window._rise then
+            local rise,rest=window._rise,window._riseRest
+            window._rise,window._riseRest=nil,nil
+            rise:Cancel()
+            window.Canvas.Position=rest
+        end
         local m=window._motionLayer
         if m then
             if m.done then m.done:Disconnect() m.done=nil end
@@ -12576,6 +12586,21 @@ do
         local fx=window.VisualsKit
         Contact.stopWindowMotion(window)
         if (fx and fx._reduceWindowMotion) or not window.Gui.Enabled then return end
+        if opening then
+            local canvas=window.Canvas
+            local rest=canvas.Position
+            canvas.Position=rest+UDim2.fromOffset(0,10)
+            local rise=Tween(canvas,{Position=rest},.16,Enum.EasingStyle.Cubic,Enum.EasingDirection.Out)
+            if rise then
+                window._rise,window._riseRest=rise,rest
+                rise.Completed:Once(function()
+                    if window._rise==rise then window._rise,window._riseRest=nil,nil end
+                end)
+            else
+                canvas.Position=rest
+            end
+            return
+        end
         local m=window._motionLayer or motionLayer(window)
         local cover,edge=m.cover,m.edge
         local shell=window.Shell
@@ -12586,18 +12611,16 @@ do
         cover.Position=center
         cover.Size=UDim2.fromOffset(width,height)
         cover.BackgroundColor3=Theme.Base
-        cover.BackgroundTransparency=1-(opening and .94 or .73)*window.Opacity
-        m.shade.Enabled=opening
+        cover.BackgroundTransparency=1-.73*window.Opacity
         m.tint.Color=ColorSequence.new(Theme.Accent,Theme.Accent2)
         edge.BackgroundTransparency=.1
-        edge.Position=UDim2.fromScale(.5,opening and 1 or .5)
-        edge.Size=UDim2.new(opening and .45 or .99,0,0,2)
+        edge.Position=UDim2.fromScale(.5,.5)
+        edge.Size=UDim2.new(.99,0,0,2)
         cover.Visible=true
-        local duration=opening and .215 or .165
-        local finish=opening and shell.Position or center
-        local size=opening and UDim2.fromOffset(width,1) or UDim2.fromOffset(math.floor(width*.72),1)
-        m.wipe=Tween(cover,{Position=finish,Size=size,BackgroundTransparency=opening and .62 or 1},duration,Enum.EasingStyle.Quad,opening and Enum.EasingDirection.InOut or Enum.EasingDirection.Out)
-        m.light=Tween(edge,{BackgroundTransparency=1,Size=UDim2.new(opening and 1 or .08,0,0,1)},duration,Enum.EasingStyle.Cubic,Enum.EasingDirection.In)
+        local duration=.165
+        local size=UDim2.fromOffset(math.floor(width*.72),1)
+        m.wipe=Tween(cover,{Position=center,Size=size,BackgroundTransparency=1},duration,Enum.EasingStyle.Quad,Enum.EasingDirection.Out)
+        m.light=Tween(edge,{BackgroundTransparency=1,Size=UDim2.new(.08,0,0,1)},duration,Enum.EasingStyle.Cubic,Enum.EasingDirection.In)
         if m.wipe then
             m.done=m.wipe.Completed:Once(function()
                 cover.Visible=false
