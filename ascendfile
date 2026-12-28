@@ -1625,6 +1625,7 @@ local Ascend = (function()
 		TooltipToken = 0,
 		NotifyPosition = "BottomRight",
 		NotificationsEnabled = true,
+		TooltipsEnabled = true,
 		NotifyAnimation = "Slide",
 		Incognito = false,
 		AllowCombos = true,
@@ -1717,8 +1718,8 @@ local Ascend = (function()
 			Success = RGB(96, 210, 150), Warning = RGB(240, 190, 84), Danger = RGB(238, 96, 112),
 		},
 	}
-	local ThemePresetNames = { "Silver", "Mono", "Graphite", "Midnight", "Carbon", "Mocha", "Ocean" }
-	local DefaultPreset = "Silver"
+	local ThemePresetNames = { "Mono", "Silver", "Graphite", "Midnight", "Carbon", "Mocha", "Ocean" }
+	local DefaultPreset = "Mono"
 	for key, color in pairs(ThemePresets[DefaultPreset]) do Theme[key] = color end
 
 	local ImageExtensions = { png = true, jpg = true, jpeg = true, webp = true, bmp = true, gif = true }
@@ -3487,11 +3488,12 @@ local Ascend = (function()
 		if type(text) ~= "string" or text == "" then
 			return
 		end
+		local token
 		object.MouseEnter:Connect(function()
-			Library:_ShowTooltip(text)
+			token = Library:_ShowTooltip(text, object)
 		end)
 		object.MouseLeave:Connect(function()
-			Library:_HideTooltip()
+			if token == Library.TooltipToken then Library:_HideTooltip() end
 		end)
 	end
 
@@ -3519,28 +3521,49 @@ local Ascend = (function()
 	end
 
 	local function placeHint(tip)
+		if not tip.Visible or not Library.ScreenGui then return end
 		local mouse, size, bounds = MousePosition(), tip.AbsoluteSize, Library.ScreenGui.AbsoluteSize
+		local maxX = math.max(8, bounds.X - size.X - 8)
+		local maxY = math.max(8, bounds.Y - size.Y - 8)
 		local x, y = mouse.X + 14, mouse.Y + 18
-		if x + size.X > bounds.X - 8 then x = mouse.X - size.X - 12 end
-		if y + size.Y > bounds.Y - 8 then y = mouse.Y - size.Y - 10 end
-		tip.Position = UDim2.fromOffset(math.max(6, x), math.max(6, y))
+		if y > maxY then
+			y = mouse.Y - size.Y - 12
+			if y < 8 then
+				y = mouse.Y < bounds.Y / 2 and maxY or 8
+				if x > maxX then x = mouse.X - size.X - 12 end
+			end
+		end
+		tip.Position = UDim2.fromOffset(math.clamp(x, 8, maxX), math.clamp(y, 8, maxY))
 	end
-	function Library:_ShowTooltip(text)
-		self.TooltipToken += 1
+
+	function Library:_ShowTooltip(text, object)
+		if self.TooltipsEnabled == false or self.Unloaded or self.Closing then return end
+		if object and PointerBlocked(object) then return end
+		self:_HideTooltip()
 		local token = self.TooltipToken
 		task.delay(0.36, function()
-			if self.TooltipToken ~= token or not self.Tooltip or not self.Tooltip.Parent then
+			local tip, label = self.Tooltip, self.TooltipLabel
+			if self.TooltipToken ~= token or self.TooltipsEnabled == false or self.Closing
+				or self.Unloaded or not tip or not tip.Parent then
 				return
 			end
-			self.TooltipLabel.Text = text
-			placeHint(self.Tooltip)
-			self.Tooltip.Visible = true
-			Tween(self.TooltipLabel, {TextTransparency=.64}, 0)
-			Tween(self.TooltipLabel, {TextTransparency=0}, Motion.Fast)
-			Tween(self.Tooltip, {BackgroundTransparency=.38}, 0)
-			Tween(self.Tooltip, {BackgroundTransparency=.02}, Motion.Fast)
-			task.defer(function() if self.TooltipToken == token and self.ScreenGui and self.Tooltip then placeHint(self.Tooltip) end end)
+			if object and (not object.Parent or not object.Visible or not pointerInside(object) or PointerBlocked(object)) then
+				return
+			end
+			label.Text = text
+			tip.Visible = true
+			placeHint(tip)
+			if Contact.reduced() then
+				label.TextTransparency = 0
+				tip.BackgroundTransparency = 0
+			else
+				Tween(label, { TextTransparency = 0.5 }, 0)
+				Tween(tip, { BackgroundTransparency = 0.24 }, 0)
+				Tween(label, { TextTransparency = 0 }, Motion.Fast)
+				Tween(tip, { BackgroundTransparency = 0 }, Motion.Fast)
+			end
 		end)
+		return token
 	end
 
 	function Library:_HideTooltip()
@@ -3687,14 +3710,21 @@ local Ascend = (function()
 		TopLeft = { Label = "Top left corner", Anchor = Vector2.new(0, 0), Position = UDim2.new(0, 16, 0, 16), Top = true, Slide = -1 },
 		TopCenter = { Label = "Top middle", Anchor = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 16), Top = true, Slide = 0 },
 		TopRight = { Label = "Top right corner", Anchor = Vector2.new(1, 0), Position = UDim2.new(1, -16, 0, 16), Top = true, Slide = 1 },
+		MiddleLeft = { Label = "Middle left", Anchor = Vector2.new(0, 0.5), Position = UDim2.new(0, 16, 0.5, 0), Slide = -1 },
+		Center = { Label = "Center", Anchor = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Slide = 0 },
+		MiddleRight = { Label = "Middle right", Anchor = Vector2.new(1, 0.5), Position = UDim2.new(1, -16, 0.5, 0), Slide = 1 },
 		BottomLeft = { Label = "Bottom left corner", Anchor = Vector2.new(0, 1), Position = UDim2.new(0, 16, 1, -16), Top = false, Slide = -1 },
 		BottomCenter = { Label = "Bottom middle", Anchor = Vector2.new(0.5, 1), Position = UDim2.new(0.5, 0, 1, -16), Top = false, Slide = 0 },
 		BottomRight = { Label = "Bottom right corner", Anchor = Vector2.new(1, 1), Position = UDim2.new(1, -16, 1, -16), Top = false, Slide = 1 },
 	}
-	local NotifyPlacementOrder = { "TopLeft", "TopCenter", "TopRight", "BottomLeft", "BottomCenter", "BottomRight" }
+	local NotifyPlacementOrder = {
+		"TopLeft", "TopCenter", "TopRight",
+		"MiddleLeft", "Center", "MiddleRight",
+		"BottomLeft", "BottomCenter", "BottomRight",
+	}
 	local NotifyLegacyLabels = { ["Bottom right"] = "BottomRight", ["Top right"] = "TopRight" }
 
-	local NotifyAnimations = { "Slide", "Fade", "Pop", "Drop" }
+	local NotifyAnimations = { "Slide", "Fade", "Pop", "Drop", "Lift", "Spring", "Zoom", "Reveal", "None" }
 
 	function Library:_NotifySlide()
 		local placement = NotifyPlacements[self.NotifyPosition] or NotifyPlacements.BottomRight
@@ -3728,7 +3758,8 @@ local Ascend = (function()
 		local placement = NotifyPlacements[self.NotifyPosition] or NotifyPlacements.BottomRight
 		holder.AnchorPoint = placement.Anchor
 		holder.Position = placement.Position
-		self.NotificationLayout.VerticalAlignment = placement.Top and Enum.VerticalAlignment.Top or Enum.VerticalAlignment.Bottom
+		self.NotificationLayout.VerticalAlignment = if placement.Top == nil then Enum.VerticalAlignment.Center
+			elseif placement.Top then Enum.VerticalAlignment.Top else Enum.VerticalAlignment.Bottom
 		holder.Visible = self.NotificationsEnabled ~= false
 	end
 
@@ -3782,20 +3813,40 @@ local Ascend = (function()
 			Parent = gui,
 		})
 		Round(tooltip, 6)
-		Stroke(tooltip, Theme.LineStrong)
-		Padding(tooltip, 7, 10, 8, 10)
+		Stroke(tooltip, Theme.LineStrong, 0.22)
+		local inset, iconSize, gap = 12, 14, 8
+		Padding(tooltip, 9, inset, 9, inset)
+		List(tooltip, gap, Enum.FillDirection.Horizontal)
+		Glyph(tooltip, { "info", "circle-question-mark" }, iconSize, Theme.Accent, Fallbacks.Ring, { LayoutOrder = 1 })
 		local tooltipLabel = Text({
+			LayoutOrder = 2,
 			Size = UDim2.fromOffset(0, 0),
 			AutomaticSize = Enum.AutomaticSize.XY,
-			TextSize = 12,
+			TextSize = 13,
+			LineHeight = 1.15,
 			FontFace = Fonts.Regular,
 			TextColor3 = Theme.Text,
 			TextWrapped = true,
+			TextYAlignment = Enum.TextYAlignment.Top,
 			Parent = tooltip,
 		})
-		Create("UISizeConstraint", { MaxSize = Vector2.new(254, math.huge), Parent = tooltipLabel })
 		self.Tooltip = tooltip
 		self.TooltipLabel = tooltipLabel
+
+		local limit = Create("UISizeConstraint", { Parent = tooltipLabel })
+		local scale = Create("UIScale", { Name = "AscendOverlayScale", Scale = self.OverlayScale or 1, Parent = tooltip })
+		local function fitHint()
+			local available = math.floor((gui.AbsoluteSize.X - 16) / scale.Scale) - 2 * inset - iconSize - gap
+			limit.MaxSize = Vector2.new(math.clamp(available, 1, 268), math.huge)
+			placeHint(tooltip)
+		end
+		fitHint()
+		gui:GetPropertyChangedSignal("AbsoluteSize"):Connect(fitHint)
+		scale:GetPropertyChangedSignal("Scale"):Connect(fitHint)
+		tooltip:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
+			placeHint(tooltip)
+		end)
+
 		local function advanceColors(deltaTime)
 			if not next(self.AnimatedPickers) then return end
 			local hidden = not gui.Enabled or self.Window and (not self.Window.Visible or self.Window.Minimized)
@@ -5227,6 +5278,14 @@ local Ascend = (function()
 		self:_PlaceNotifications()
 	end
 
+	function Library:SetTooltipsEnabled(enabled)
+		self.TooltipsEnabled = enabled ~= false
+		if not self.TooltipsEnabled then
+			self:_HideTooltip()
+		end
+		self:_SyncSetting("TooltipsEnabled", self.TooltipsEnabled)
+	end
+
 	function Library:GetNotifyPlacements()
 		local labels = {}
 		for _, key in ipairs(NotifyPlacementOrder) do
@@ -5853,26 +5912,43 @@ local Ascend = (function()
 			return current
 		end
 		local handle = { Count = 1 }
-		local still = Contact.reduced()
+		local animation = self.NotifyAnimation or "Slide"
+		local still = animation == "None" or Contact.reduced()
+		local reveal = not still and animation == "Reveal"
 		self.NotificationOrder += 1
 
 		local wrapper = Create("Frame", {
 			Size = UDim2.new(1, 0, 0, 0),
 			BackgroundTransparency = 1,
+			ClipsDescendants = reveal,
 			LayoutOrder = self.NotificationOrder,
 			Parent = self.NotificationHolder,
 		})
-		local slide, fromTop = self:_NotifySlide()
-		local animation = self.NotifyAnimation or "Slide"
-		local function hiddenOffset(fast)
+		local center = UDim2.fromScale(0.5, 0.5)
+		local function hiddenOffset(exiting, fast)
+			if still then return center end
+			if animation == "Lift" then
+				return UDim2.new(0.5, 0, 0.5, exiting and -14 or 24)
+			end
+			if animation ~= "Slide" and animation ~= "Drop" then return center end
+			local slide, fromTop = self:_NotifySlide()
 			local distance = fast and 8 or 16
-			if animation == "Fade" or animation == "Pop" then
-				return UDim2.fromScale(.5,.5)
-			end
 			if animation == "Drop" or slide == 0 then
-				return UDim2.new(.5,0,.5, (fromTop and -1 or 1) * math.floor(distance * 0.67))
+				return UDim2.new(0.5, 0, 0.5, (fromTop and -1 or 1) * math.floor(distance * 0.67))
 			end
-			return UDim2.new(.5, distance * slide, .5, 0)
+			return UDim2.new(0.5, distance * slide, 0.5, 0)
+		end
+		local startScale, exitScale = 1, 1
+		if not still then
+			if animation == "Spring" then
+				startScale, exitScale = 0.78, 0.92
+			elseif animation == "Zoom" then
+				startScale, exitScale = 1.12, 1.06
+			elseif animation == "Pop" then
+				startScale, exitScale = 0.88, 0.78
+			elseif animation == "Slide" or animation == "Drop" then
+				startScale, exitScale = 0.96, 0.78
+			end
 		end
 		local card = Create("CanvasGroup", {
 			AnchorPoint = Vector2.new(.5,.5),
@@ -5885,7 +5961,7 @@ local Ascend = (function()
 		})
 		Round(card, 4)
 		local cardScale = Create("UIScale", {
-			Scale = animation == "Pop" and .88 or .96,
+			Scale = startScale,
 			Parent = card,
 		})
 		local border = Create("Frame", {
@@ -6030,10 +6106,16 @@ local Ascend = (function()
 			closed = true
 			if countdownControl.Pause then countdownControl.Pause() end
 			if self.ActiveNotices and self.ActiveNotices[key] == handle then self.ActiveNotices[key] = nil end
-			local speed = still and 0 or (fast and .15 or .2)
+			if still then
+				wrapper:Destroy()
+				return
+			end
+			local speed = fast and 0.15 or 0.2
 			card.Interactable = false
-			Tween(card, { Position = hiddenOffset(fast), GroupTransparency = 1 }, speed, Enum.EasingStyle.Quad)
-			Tween(cardScale, { Scale = .78 }, speed, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
+			Tween(card, { Position = hiddenOffset(true, fast), GroupTransparency = 1 }, speed, Enum.EasingStyle.Quad)
+			if exitScale ~= 1 then
+				Tween(cardScale, { Scale = exitScale }, speed, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
+			end
 			Tween(wrapper, { Size = UDim2.new(1, 0, 0, 0) }, speed, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut)
 			task.delay(speed, function() wrapper:Destroy() end)
 		end
@@ -6140,9 +6222,13 @@ local Ascend = (function()
 			local factor = (overlayScale and overlayScale.Scale or 1)*cardScale.Scale
 			local height = math.ceil(body.AbsoluteSize.Y/math.max(.01,factor))+2
 			card.Size = UDim2.new(1, 0, 0, height)
-			Tween(wrapper, { Size = UDim2.new(1, 0, 0, height + 6) }, still and 0 or .2, Enum.EasingStyle.Quart)
-			Tween(card, { Position = UDim2.fromScale(.5,.5), GroupTransparency = 0 }, still and 0 or .18)
-			Tween(cardScale, { Scale = 1 }, still and 0 or .21, Enum.EasingStyle.Quart)
+			local expandTime = if still then 0 elseif reveal then 0.28 else 0.2
+			Tween(wrapper, { Size = UDim2.new(1, 0, 0, height + 6) }, expandTime, reveal and Enum.EasingStyle.Sine or Enum.EasingStyle.Quart)
+			Tween(card, { Position = center, GroupTransparency = 0 }, still and 0 or 0.18)
+			if startScale ~= 1 then
+				local spring = animation == "Spring"
+				Tween(cardScale, { Scale = 1 }, spring and 0.32 or 0.21, spring and Enum.EasingStyle.Back or Enum.EasingStyle.Quart)
+			end
 			local countdown = nil
 			local startedAt = 0
 			local function pauseCountdown()
@@ -20069,9 +20155,19 @@ end
 				Library:SetNotificationsEnabled(state)
 			end,
 		})
+		controls.TooltipsEnabled = panel:AddToggle({
+			Name = "Show tooltips",
+			Tooltip = "Hover over a control to see what it does.",
+			Default = Library.TooltipsEnabled ~= false,
+			Flag = "Ascend_TooltipsEnabled",
+			Callback = function(state)
+				Library:SetTooltipsEnabled(state)
+			end,
+		})
 		controls.Notify = panel:AddDropdown({
 			Name = "Notification position",
 			Options = Library:GetNotifyPlacements(),
+			Searchable = false,
 			Default = Library:NotifyPlacementLabel(),
 			Flag = "Ascend_NotifyPosition",
 			Callback = function(choice)
@@ -20084,19 +20180,22 @@ end
 		controls.NotifyAnimation = panel:AddDropdown({
 			Name = "Notification animation",
 			Options = Library:GetNotifyAnimations(),
+			Searchable = false,
 			Default = Library.NotifyAnimation or "Slide",
 			Flag = "Ascend_NotifyAnimation",
 			Callback = function(choice)
 				Library:SetNotifyAnimation(choice)
 			end,
 		})
+		local testNotice
 		controls.NotifyTest = panel:AddButton({
 			Name = "Test notification",
 			Icon = "bell-ring",
 			Callback = function()
-				Library:Notify({
+				if testNotice then testNotice:Dismiss() end
+				testNotice = Library:Notify({
 					Title = "Test notification",
-					Content = "This is how your notifications look.",
+					Content = Library:NotifyPlacementLabel() .. " · " .. (Library.NotifyAnimation or "Slide"),
 					Type = "Info",
 					Duration = 3,
 				})
