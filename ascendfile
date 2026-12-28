@@ -3573,6 +3573,22 @@ local Ascend = (function()
 		end
 	end
 
+	function Library:_ClearGuiListeners()
+		local listeners = self._guiListeners
+		if not listeners then return end
+		self._guiListeners = nil
+		if self._releaseOverlays then
+			self._releaseOverlays()
+			self._releaseOverlays = nil
+			self._UpdateWatermark = nil
+		end
+		for _, connection in pairs(listeners) do
+			connection:Disconnect()
+			local index = table.find(self.Connections, connection)
+			if index then table.remove(self.Connections, index) end
+		end
+	end
+
 	function Library:_EnsureGui()
 		if self.Unloaded or self.Closing then return nil end
 		if self.ScreenGui and self.ScreenGui.Parent then
@@ -3589,10 +3605,15 @@ local Ascend = (function()
 			DisplayOrder = 999,
 		})
 		gui.Parent = parent
+		self:_ClearGuiListeners()
 		self.ScreenGui = gui
 		self.ThemeIndex = nil
 		self.ThemeIndexDirty = true
-		Connect(gui.DescendantAdded, function(object)
+		self._guiListeners = {}
+		self._guiListeners.Destroy = gui.Destroying:Once(function()
+			if self.ScreenGui == gui then self:_ClearGuiListeners() end
+		end)
+		self._guiListeners.Descendants = Connect(gui.DescendantAdded, function(object)
 			if object:IsA("ScrollingFrame") then
 				task.defer(AutoHideScrollbar, object)
 			end
@@ -3611,6 +3632,8 @@ local Ascend = (function()
 	end
 
 	function Library:_BindInput()
+		if self.InputBound then return end
+		self.InputBound = true
 		Connect(UserInputService.InputBegan, function(input, gameProcessed)
 			if self.StartupOpen or self.ActiveConfirm or self.ModalInput == input then return end
 			local binder = self.ActiveBinder
@@ -3861,7 +3884,7 @@ local Ascend = (function()
 				end
 			end
 		end
-		Connect(UserInputService.InputChanged, function(input)
+		self._guiListeners.Tooltip = Connect(UserInputService.InputChanged, function(input)
 			if tooltip.Visible and input.UserInputType == Enum.UserInputType.MouseMovement then
 				placeHint(tooltip)
 			end
@@ -3932,11 +3955,11 @@ local Ascend = (function()
 			Parent = keybindRows,
 		})
 		Padding(keybindEmpty, 0, 0, 0, 6)
-		MakeDraggable(keybindHeader, keybindList)
+		local stopListDrag = MakeDraggable(keybindHeader, keybindList)
 		self.KeybindList = keybindList
 		self.KeybindRows = keybindRows
 		self.KeybindEmpty = keybindEmpty
-		OnTheme(function()
+		local listTheme = OnTheme(function()
 			tintKeybindIcon(Theme.Accent, 0)
 			self:_RefreshKeybindList()
 		end)
@@ -3990,12 +4013,23 @@ local Ascend = (function()
 		local lastFps,lastPing,lastTint
 		self.Watermark = watermark
 		watermark.Active = true
-		MakeDraggable(watermark, watermark)
+		local stopMarkDrag = MakeDraggable(watermark, watermark)
 		TrackGradient(watermarkGradient)
-		OnTheme(function()
+		local markTheme = OnTheme(function()
 			watermarkGradient.Color = ColorSequence.new(Theme.Accent, Theme.Accent2)
 			watermarkGradient.Rotation = Theme.GradientRotation
 		end)
+		self._releaseOverlays = function()
+			stopListDrag()
+			stopMarkDrag()
+			local function remove(list, item)
+				local index = table.find(list, item)
+				if index then table.remove(list, index) end
+			end
+			remove(self.ThemeHooks, listTheme)
+			remove(self.ThemeHooks, markTheme)
+			remove(self.Gradients, watermarkGradient)
+		end
 
 		local frames = 0
 		local elapsed = 0
@@ -4028,7 +4062,7 @@ local Ascend = (function()
 		self._UpdateWatermark = updateWatermark
 		updateWatermark()
 		local sinceRefresh = 0
-		Connect(RunService.Heartbeat, function(deltaTime)
+		self._guiListeners.Heartbeat = Connect(RunService.Heartbeat, function(deltaTime)
 			advanceColors(deltaTime)
 			if not gui.Enabled or not watermark.Visible then
 				frames = 0
@@ -4046,9 +4080,7 @@ local Ascend = (function()
 			end
 			if sinceRefresh >= 0.5 then
 				sinceRefresh = 0
-				if watermark.Visible then
-					updateWatermark()
-				end
+				updateWatermark()
 			end
 		end)
 	end
@@ -5663,7 +5695,7 @@ local Ascend = (function()
 
 	function Library:_ThemeTrack(object)
 		if self.ThemeScanAdded then
-			table.insert(self.ThemeScanAdded, object)
+			self.ThemeScanAdded[object] = true
 		end
 		local index = self.ThemeIndex
 		if not index or self.ThemeIndexDirty then
@@ -5716,6 +5748,7 @@ local Ascend = (function()
 		while #stack > 0 do
 			local object = table.remove(stack)
 			if not object:GetAttribute("AscendFixed") then
+				if sliced and self.ThemeScanAdded then self.ThemeScanAdded[object] = nil end
 				IndexObject(index, themeHexes, object, map)
 				for _, child in ipairs(object:GetChildren()) do
 					table.insert(stack, child)
@@ -5740,7 +5773,7 @@ local Ascend = (function()
 				return
 			end
 			self.ThemeScanCarry = nil
-			for _, object in ipairs(added) do
+			for object in pairs(added) do
 				if object.Parent and object:IsDescendantOf(root) and not UnderFixed(object, root) then
 					IndexObject(index, themeHexes, object, map)
 				end
@@ -6751,7 +6784,7 @@ end
 
 	function FileBackend.Save(api, folder, autoloadPath, path, name, data, previous)
 		if previous == nil then
-			local found, raw, missing = FileBackend.Load(api, folder, autoloadPath, path, name)
+			local found, raw, missing = FileBackend.Load(api, folder, autoloadPath, path)
 			if not found and not missing then return false, raw end
 			previous = found and raw
 		end
@@ -7296,6 +7329,7 @@ end
 			end)
 		end
 		table.clear(self.AnimatedPickers)
+		self:_ClearGuiListeners()
 		for _, connection in ipairs(self.Connections) do
 			pcall(function()
 				connection:Disconnect()
@@ -8436,7 +8470,14 @@ end
 	end
 
 	local ToggleMethods = {}
-	ToggleMethods.__index = ToggleMethods
+	function ToggleMethods.__index(self, key)
+		if key == "Switch" then
+			local mount = rawget(self, "_mountSwitch")
+			if mount then mount() end
+			return rawget(self, key)
+		end
+		return ToggleMethods[key]
+	end
 
 	function ToggleMethods:IsLive()
 		return self.Section == nil or self.Section:IsLive()
@@ -8457,7 +8498,7 @@ end
 	function ToggleMethods:Set(value, silent)
 		self.Value = value == true
 		SetFlag(self)
-		self._Render(false)
+		if self._Render then self._Render(false) end
 		if silent then
 			self.LastEmitted = self:IsActive()
 		else
@@ -8479,6 +8520,7 @@ end
 	end
 
 	function ToggleMethods:AddKeybind(options)
+		if self._mountSwitch then self._mountSwitch() end
 		if options and options.Name and options.Name ~= self.Name and self.Section then
 			self.Section:_Accessory(options.Name, self.Accessories)
 		end
@@ -8499,6 +8541,7 @@ end
 		Contact.invalidateSearch()
 	end
 	function ToggleMethods:AddColorPicker(options)
+		if self._mountSwitch then self._mountSwitch() end
 		options = options or {}
 		if options.Name and options.Name ~= self.Name and self.Section then
 			self.Section:_Accessory(options.Name, self.Accessories)
@@ -8509,6 +8552,7 @@ end
 	end
 
 	function ToggleMethods:AddSettings(options)
+		if self._mountSwitch then self._mountSwitch() end
 		options = options or {}
 		local button = Create("TextButton", {
 			Size = UDim2.fromOffset(24, 24),
@@ -8561,7 +8605,24 @@ end
 		return nested
 	end
 
-	local function BuildToggle(row, options, section, onRender)
+	function Contact.stage(section, build, immediate)
+		local tab = section and section.Tab
+		if immediate or not tab or section.BuildingRows or tab.Name == "Settings" or tab.Name == "Visuals" or (tab.Active and section.Expanded) then
+			build()
+			return
+		end
+		local function mount()
+			if not build or Library.Unloaded then return end
+			local render = build
+			build = nil
+			render()
+		end
+		section.DeferredViews = section.DeferredViews or {}
+		table.insert(section.DeferredViews, mount)
+		return mount
+	end
+
+	local function BuildToggle(row, options, section, onRender, prepare)
 		local toggle = Contact.model(options, {
 			Type = "Toggle",
 			Name = tostring(options.Name or "Toggle"),
@@ -8571,30 +8632,34 @@ end
 			Accessories = row,
 			Section = section,
 		}, ToggleMethods)
-		local track, renderSwitch = BuildSwitch(row, 40)
-		PressScale(track)
-		toggle.Switch = track
-		track.Activated:Connect(function()
-			toggle:Set(not toggle.Value)
-			Contact.cue(toggle.Value and "On" or "Off")
+		toggle._mountSwitch = Contact.stage(section, function()
+			toggle._mountSwitch = nil
+			if prepare then prepare() end
+			local track, renderSwitch = BuildSwitch(row, 40)
+			PressScale(track)
+			toggle.Switch = track
+			track.Activated:Connect(function()
+				toggle:Set(not toggle.Value)
+				Contact.cue(toggle.Value and "On" or "Off")
 
-		end)
-		track.MouseEnter:Connect(function()
-			if not toggle.Value then
-				Tween(track, { BackgroundColor3 = Theme.Hover }, Motion.Fast)
+			end)
+			track.MouseEnter:Connect(function()
+				if not toggle.Value then
+					Tween(track, { BackgroundColor3 = Theme.Hover }, Motion.Fast)
+				end
+			end)
+			track.MouseLeave:Connect(function()
+				toggle._Render(false)
+			end)
+			toggle._Render = function(instant)
+				renderSwitch(toggle.Value, instant)
+				if onRender then
+					onRender(toggle.Value, instant)
+				end
 			end
-		end)
-		track.MouseLeave:Connect(function()
-			toggle._Render(false)
-		end)
-		toggle._Render = function(instant)
-			renderSwitch(toggle.Value, instant)
-			if onRender then
-				onRender(toggle.Value, instant)
-			end
-		end
-		OnTheme(function()
-			toggle._Render(true)
+			OnTheme(function()
+				toggle._Render(true)
+			end)
 		end)
 		toggle.LastEmitted = toggle:IsActive()
 		if section then
@@ -8618,6 +8683,14 @@ end
 	end
 
 	function Section:_Materialize()
+		if self.DeferredViews and not Library.Unloaded then
+			local queue = self.DeferredViews
+			self.DeferredViews = nil
+			for _, mount in ipairs(queue) do
+				local ok, err = pcall(mount)
+				if not ok then Library.Diagnostics.DeferredView = tostring(err) end
+			end
+		end
 		local rows = self.PendingRows
 		if not rows or self.BuildingRows or Library.Unloaded then return end
 		self.BuildingRows = true
@@ -10417,7 +10490,7 @@ local player = players.LocalPlayer
 local kit = {Alive = true, Window = ctx.Window, Ready = false}
 local connections, introConnections = {}, {}
 local world, character, visual, root, humanoid, effects, overlay, intro, post, introCache
-local elapsed, saveVersion, introVersion = 0, 0, 0
+local elapsed, saveAt, saving = 0, 0, false
 local dirty, rebuild, overlayDirty, initializing = false, true, true, true
 local pending, lastBuild, removing = false, -10, nil
 local failedCharacter, failedModel, failedRoot
@@ -10720,7 +10793,7 @@ function mix.store(style)
     mix.vault[style]=a
 end
 if mix.vault[settings.AuraStyle] then mix.read(settings.AuraStyle) end
-local perf={clock=0}
+local perf={}
 function perf.failure(component, reason)
 	local log = ctx.Ascend.Diagnostics
 	if not log[component] then log[component] = tostring(reason) end
@@ -10743,9 +10816,18 @@ end
 local function queueSave()
     if perf.preview then return end
     dirty = true
-    saveVersion = saveVersion + 1
-    local version = saveVersion
-    task.delay(.35,function() if kit.Alive and version == saveVersion then save() end end)
+    saveAt=os.clock()+.35
+    if saving then return end
+    saving=true
+    task.delay(.35,function()
+        while kit.Alive and dirty do
+            local waitFor=saveAt-os.clock()
+            if waitFor<=0 then break end
+            task.wait(waitFor)
+        end
+        saving=false
+        if kit.Alive and dirty then save() end
+    end)
 end
 local function connect(signal, fn, bucket)
     local c = signal:Connect(fn)
@@ -10955,12 +11037,14 @@ local function sprite(parent,name,flat)
     return {p=p,g=g,img=img,flat=flat,loaded=loaded}
 end
 local function draw(s,cf,size,color,alpha,spin)
-    if not s.flat and workspace.CurrentCamera then
-        local depth=(workspace.CurrentCamera.CFrame.Position-cf.Position).Magnitude
+    local camera=not s.flat and alpha>.003 and workspace.CurrentCamera
+    if camera then
+        local depth=(camera.CFrame.Position-cf.Position).Magnitude
         alpha*=math.clamp((depth-.47)/1.28,0,1)
     end
-    s.g.Enabled=alpha>.003
-    if not s.g.Enabled then return end
+    local visible=alpha>.003
+    if s.g.Enabled~=visible then s.g.Enabled=visible end
+    if not visible then return end
     s.p.CFrame=cf
     if s.flat then s.p.Size=Vector3.new(size,.025,size) else s.g.Size=UDim2.fromScale(size,size) end
     s.img.ImageColor3=color
@@ -11134,8 +11218,10 @@ local function flow(fx,cf,k,warp)
     local path=fx.path
     local pos=cf.Position
     local delta=path.head and (pos-path.head).Magnitude or 0
-    if warp then path.count=0 path.last=-1 path.moved=nil end
+    if warp then path.count=0 path.last=-1 end
     sample(path,pos)
+    local hasMotion=delta>.001 and fx.speed>2
+    if not warp and not hasMotion and path.quietAt and elapsed-path.quietAt>.65 then return end
     local cam=workspace.CurrentCamera
     local near=not cam or intro~=nil or warp or (extra.viewGain or 1)<.4
     if not near then
@@ -11146,28 +11232,50 @@ local function flow(fx,cf,k,warp)
             if (eye-path.samples[index]).Magnitude<1.42*k then near=true break end
         end
     end
-    local moving=not near and delta>.001 and fx.speed>2
+    local moving=not near and hasMotion
+    if moving then
+        path.quietAt=nil
+    else
+        path.quietAt=path.quietAt or elapsed
+    end
     local tint=effectColor("Dash")
     local boost=math.clamp(fx.speed/16,0,1)
     local power=(.22+.78*boost)*math.clamp(settings.Intensity/67,.3,1.3)
     local time=settings.ReduceMotion and 0 or elapsed
+    local basePhase=time*4.64+.35*math.sin(time*3.06)
+    local sway=.13*math.sin(time*3.2)
+    local commonSide,commonCenter,commonEdge
+    if path.tint~=tint then
+        path.tint=tint
+        local night=tint:Lerp(Color3.fromRGB(40,28,88),.31)
+        local function gradient(ice,middle)
+            return ColorSequence.new({ColorSequenceKeypoint.new(0,tint:Lerp(white,ice)),ColorSequenceKeypoint.new(.32,middle),ColorSequenceKeypoint.new(1,night)})
+        end
+        local body=gradient(.32,tint)
+        local tip=gradient(.88,tint:Lerp(white,.6))
+        for _,q in ipairs(fx.quills) do q.trail.Color=q.lane==2 and tip or body end
+    end
     for _,q in ipairs(fx.quills) do
         local side,lane=q.side,q.lane
-        local phase=time*4.64+.35*math.sin(time*3.06)+(side==1 and 0 or 2.93)+(lane==3 and .74 or 0)
-        local lift=.73*math.sin(phase)+.22*math.sin(time*3.52+side)
-        local center=Vector3.new(side*(1.02+.36*math.cos(phase)+.13*math.sin(time*3.2)), -.53+lift,.61)*k
-        local edge=Vector3.new(side*.41*math.cos(phase),1,.02)
-        if lane~=3 then center+=edge*(k*power*.048) end
-        if lane==3 then center+=Vector3.new(side*.21,.27*math.sin(phase+.31),.22)*k end
+        local center,edge
+        if lane~=3 and side==commonSide then
+            center,edge=commonCenter,commonEdge
+        else
+            local phase=basePhase+(side==1 and 0 or 2.93)+(lane==3 and .74 or 0)
+            local cosine=math.cos(phase)
+            local lift=.73*math.sin(phase)+.22*math.sin(time*3.52+side)
+            center=Vector3.new(side*(1.02+.36*cosine+sway),-.53+lift,.61)*k
+            edge=Vector3.new(side*.41*cosine,1,.02)
+            if lane==3 then
+                center+=Vector3.new(side*.21,.27*math.sin(phase+.31),.22)*k
+            else
+                center+=edge*(k*power*.048)
+                commonSide,commonCenter,commonEdge=side,center,edge
+            end
+        end
         local half=edge*(q.width*.5*k*power)
         q.a.Position=center+half
         q.b.Position=center-half
-        if q.tint~=tint then
-            q.tint=tint
-            local ice=tint:Lerp(white,lane==2 and .88 or .32)
-            local night=tint:Lerp(Color3.fromRGB(40,28,88),.31)
-            q.trail.Color=ColorSequence.new({ColorSequenceKeypoint.new(0,ice),ColorSequenceKeypoint.new(.32,lane==2 and tint:Lerp(white,.6) or tint),ColorSequenceKeypoint.new(1,night)})
-        end
         if q.trail.Enabled~=moving then q.trail.Enabled=moving end
         if near and (not path.hidden or warp) then q.trail:Clear() end
     end
@@ -11311,8 +11419,7 @@ end
 local function streak(fx,key,side,width,life,layer)
     local a=make("Attachment",fx.mount)
     local b=make("Attachment",fx.mount)
-    local t=make("Trail",fx.mount,{Attachment0=a,Attachment1=b,FaceCamera=true,Lifetime=life,MinLength=.025,LightEmission=layer=="core" and .74 or 0,LightInfluence=0,Enabled=false})
-    t.LightEmission=layer=="core" and .81 or .66
+    local t=make("Trail",fx.mount,{Attachment0=a,Attachment1=b,FaceCamera=true,Lifetime=life,MinLength=.025,LightEmission=layer=="core" and .81 or .66,LightInfluence=0,Enabled=false})
     t.MaxLength=15
     t.WidthScale=curve({{0,.03},{.033,.73},{.111,1},{.26,.94},{.47,.69},{.72,.28},{.91,.067},{1,0}})
     local alpha=layer=="veil" and .883 or layer=="rim" and .66 or layer=="silk" and .28 or .026
@@ -11336,7 +11443,6 @@ local function stopSpawn()
         extra.restSpawn(spawnFX)
         if spawnFX.lines then for _,line in ipairs(spawnFX.lines) do line.Enabled=false end end
         for _,s in ipairs(spawnFX.layers) do s.g.Enabled=false end
-        if spawnFX.after then for _,layer in ipairs(spawnFX.after) do layer.g.Enabled=false end end
         local token=spawnFX.resume
         spawnFX.resume=nil
         spawnFX=nil
@@ -11898,7 +12004,7 @@ do
         task.defer(dawn.sculpt,m)
         return m
     end
-    function dawn.frame(m,cf,t,k,inside,warp,dt,power,air)
+    function dawn.frame(m,cf,t,k,inside,_,dt,power,air)
         local hide=inside or intro~=nil
         if m.hidden~=hide then
             m.hidden=hide
@@ -12377,7 +12483,7 @@ do
             end
             local function section(rows,l,r)
                 local old
-                for i,s in ipairs(rows) do
+                for _,s in ipairs(rows) do
                     local x,y,w,d,z=s[1],s[2],s[3],s[4],s[5] or 0
                     local ring={mesh:AddVertex(V(x-w,y,z)),mesh:AddVertex(V(x,y,z-d)),mesh:AddVertex(V(x+w,y,z)),mesh:AddVertex(V(x,y,z+d))}
                     if old then
@@ -12533,7 +12639,7 @@ do
             draw(wing.eye,m.base*C(far),k*.37,pearl,.88*gain,t*13)
         end
     end
-    extra.crest=function(m,base,scale,c,fade,t)
+    extra.crest=function(m,base,scale,fade,t)
         if not m.crest then
             m.crest={}
             for _,s in ipairs({-1,1}) do
@@ -12649,7 +12755,7 @@ do
                 local near=smooth(((p-eye).Magnitude-.72)/1.92)
                 return near*(1-smooth(f*.77)*(.23+.766*(1-smooth((radial-1.24)*.77))))
             end
-            local function spin(p,tangent)
+            local function spin(tangent)
                 local right=tangent:Dot(camera.CFrame.RightVector)
                 local up=tangent:Dot(camera.CFrame.UpVector)
                 local length=math.sqrt(right*right+up*up)
@@ -12679,7 +12785,7 @@ do
                     local v=.27*sin(i*8.19+t*.57)
                     local p=lane(a,.21,v,.38)
                     local tangent=lane(a+.22,.21,v,.38)-lane(a-.22,.21,v,.38)
-                    local angle,along=spin(p,tangent)
+                    local angle,along=spin(tangent)
                     local width=(4.57+.49*sin(3*a-t*.44))*(.66+.34*spread)
                     local tint=i%3==0 and gas:Lerp(white,.33) or gas
                     local intensity=.59+.22*sin(a*3-t*.76)
@@ -12822,7 +12928,7 @@ end
         local time=calm and .61 or t
         local snow=c:Lerp(white,.74)
         m.orb.CFrame=cf
-        extra.crest(m,cf,k,c,settings.CrownOrbit and fade or 0,time)
+        extra.crest(m,cf,k,settings.CrownOrbit and fade or 0,time)
         local swell=.5+.5*cos(time*2.4)
         draw(m.haze,cf*C(0,.25*k,0),k*(2.5+.2*swell),c,fade*(.31+.09*swell))
         local beat=(.5+.5*sin(time*2.95))^5
@@ -13021,7 +13127,7 @@ do
         end
         use(v.floor,spec[1])
         use(v.ring,spec[3])
-        for i,s in ipairs(v.bits) do use(s,spec[2]) end
+        for _,s in ipairs(v.bits) do use(s,spec[2]) end
         if not spec[5] then return end
         local rebuild=v.brush~=spec[5] or not v.traces
         if not rebuild then return end
@@ -13517,8 +13623,6 @@ do
             if status[v.spec.Texture:match("%d+")] then
                 v.ready=true
                 m.ready+=1
-            else
-                m.missing+=1
             end
         end
         m.done=true
@@ -13639,7 +13743,6 @@ do
                     table.insert(m.assets,q.ribbon)
                 else
                     beam:Destroy()
-                    m.failed+=1
                 end
             end
         end
@@ -13915,7 +14018,7 @@ local harvest
         p.Material=Enum.Material.SmoothPlastic
         local pins={}
         m.edge={p=p,mesh=mesh,pins=pins,lines={}}
-        for id,transform in pairs(harvest.mounts) do
+        for id in pairs(harvest.mounts) do
             pins[id]=make("Attachment",p,{Name="Facet"})
         end
         for _,r in ipairs(harvest.rows) do
@@ -13923,14 +14026,14 @@ local harvest
             if pcall(properties,e,r[2]) then
                 local row={item=e,spec=r[2],mount="Gem",band=r[3]}
                 table.insert(m.rows,row) table.insert(m.assets,row)
-            else e:Destroy() m.failed+=1 end
+            else e:Destroy() end
         end
         for _,r in ipairs(harvest.lines) do
             local beam=make("Beam",p,{Enabled=false,Attachment0=pins[r[1]],Attachment1=pins[r[2]],Segments=22,FaceCamera=r[8],LightInfluence=0})
             if pcall(properties,beam,r[3]) then
                 local row={item=beam,spec=r[3],dims=r}
                 table.insert(m.edge.lines,row) table.insert(m.assets,row)
-            else beam:Destroy() m.failed+=1 end
+            else beam:Destroy() end
         end
         task.spawn(function()
             local ok,failed=pcall(function()
@@ -13938,7 +14041,7 @@ local harvest
                 service("ContentProvider"):PreloadAsync({mesh},function(_,s) if s~=Enum.AssetFetchStatus.Success then miss=true end end)
                 return miss
             end)
-            if not ok or failed then m.edge.fallback=true else m.edge.loaded=true end
+            if ok and not failed then m.edge.loaded=true end
         end)
     end
     local function edgeFrame(m,cf,k,t,alpha)
@@ -13982,7 +14085,7 @@ local harvest
         m.bands=data.bands
         m.detail={}
         local function art(name,n)
-            for j=1,n or 1 do table.insert(m.detail,layer(m.bin,name)) end
+            for _=1,n or 1 do table.insert(m.detail,layer(m.bin,name)) end
         end
         if data.wing then
             local p=anchor(m.bin,"Angel Wings")
@@ -14170,7 +14273,7 @@ local harvest
         local data=packs[key]
         if type(data)=="string" then data=http:JSONDecode(data) packs[key]=data end
         local group=make("Folder",world,{Name=key})
-        local m={bin=group,key=key,id=data.id,slots={},hands={},rows={},assets={},ready=0,missing=0,failed=0}
+        local m={bin=group,key=key,id=data.id,slots={},hands={},rows={},assets={},ready=0}
         m.flight=flight
         if flight then
             fx.plumes=m
@@ -14203,7 +14306,6 @@ local harvest
                     table.insert(m.assets,row)
                 else
                     e:Destroy()
-                    m.failed+=1
                 end
             end
         end
@@ -14271,7 +14373,7 @@ local harvest
         end
         if recolor then m.color=tintColor m.nextTint=elapsed+.032 end
         if m.flight then
-            if m.relic then extra.moveAura(m,cf,k,t,gain,nil,intensity,tintColor) end
+            if m.relic then extra.moveAura(m,cf,k,t,intensity,tintColor) end
             m.k,m.gain,m.reduce=k,gain,settings.ReduceMotion
             return
         end
@@ -14289,7 +14391,7 @@ local harvest
         draw(m.fog,origin*C(0,.016,0),size*1.36,effectColor("VeilGround"),plane and settings.VeilGround and intensity*.66 or 0,-t*13)
         draw(m.aureole,at(cf,k,0,.08,1.45),7.7*k,effectColor("VeilMist"),settings.VeilMist and intensity*(id>48 and .29 or .33+.065*sin(theta*2.3)) or 0)
         motion(m,cf,k,t,theta,impulse,intensity,effectColor("VeilShape"),light,pulse,a,b,backup)
-        if extra.moveAura then extra.moveAura(m,cf,k,t,gain,plane,intensity,effectColor("VeilShape")) end
+        if extra.moveAura then extra.moveAura(m,cf,k,t,intensity,effectColor("VeilShape")) end
         m.k,m.gain,m.reduce=k,gain,settings.ReduceMotion
     end
 end
@@ -14405,7 +14507,6 @@ do
                 rig.proxy={}
                 for i=1,rig.n do rig.proxy[i]=sprite(m.bin,proxy[name][1]) end
             end
-            rig.ready=true
         end)
     end
     extra.releaseRelic=function(rig)
@@ -14483,7 +14584,7 @@ do
             for i,id in ipairs(ids) do mesh:SetPosition(id,points[i]) end
         end
     end
-    extra.moveAura=function(m,cf,k,t,gain,plane,intensity,color)
+    extra.moveAura=function(m,cf,k,t,intensity,color)
         local rig=m.relic
         if not rig or rig.dead then return end
         local key=rig.key
@@ -15002,7 +15103,7 @@ end
             extra.cast(m,"rocks","Meteor",rock,{rgb(14,14,30),rgb(38,48,93),rgb(63,87,145),rgb(137,181,210)},16,Enum.Material.Slate)
             return m
         end
-        extra.voidFrame=function(m,cf,k,t,cam,ground,dt,warp)
+        extra.voidFrame=function(m,cf,k,cam,ground,dt,warp)
             if not cam then return end
             local route=settings.VoidPath
             local rate=settings.VoidRate*.01
@@ -15205,14 +15306,14 @@ end
             local m=fx.veil
             local spec=veils[m.key]
             local c=effectColor("VeilShape")
-            extra.moveAura(m,cf,k,t,gain,ground(),strength,c)
+            extra.moveAura(m,cf,k,t,strength,c)
             local style=m.key
             local solar=style=="Solar"
             local rift=style=="Rift"
             local mist=style=="Mist"
             local tint=c:Lerp(white,mist and .56 or .39)
             local u=t*spec[4]
-            local plane=ground()
+            local plane=settings.VeilGround and ground()
             local rear=cf*C(0,((mist and -.45 or 1.63)+.14*cos(u*1.9))*k,1.12*k)
             local fade=strength*(.72+.09*sin(u*3))
             draw(m.rim,rear,spec[6]*k,tint,settings.VeilShape and fade or 0,pace*u*17)
@@ -15267,6 +15368,11 @@ end
         end
     end
 end
+local function burstSlot()
+    local slot={floor=sprite(world,"Break",true),bits={}}
+    for j=1,6 do slot.bits[j]=sprite(world,j%2==0 and "Star" or "Feather") end
+    return slot
+end
 local function createWorld(char,model)
     clearWorld()
     character,visual=char,model
@@ -15276,7 +15382,7 @@ local function createWorld(char,model)
     if not root or not humanoid then return end
     world=make("Folder",workspace,{Name="AscendV7_Local"})
     ray.FilterDescendantsInstances={char,model,world}
-    local fx={mount=anchor(world,"Wake"),trails={},orbit={},pool={},echo={},last=root.Position,speed=0,stride=0,index=0,foot=1,air=false,airTime=0,cool=0,nextEcho=0}
+    local fx={mount=anchor(world,"Wake"),trails={},orbit={},pool={},echo={},last=root.Position,speed=0,stride=0,foot=1,air=false,airTime=0,cool=0,nextEcho=0}
     effects=fx
     if settings.Tide then fx.tide=makeTide(world) end
     if settings.Crown then fx.crown=extra.newCrown(world) end
@@ -15311,11 +15417,7 @@ local function createWorld(char,model)
     add("Sigil",({Celestial="Seal",["Lunar Dial"]="LunarDial",["Rose Window"]="RoseWindow",Orrery="Orrery"})[settings.SigilStyle],1)
     if not authoredColors[mix.source()] then add("Aura",({Astral="Moth",Solar="Curl",Mist="Cloud",Rift="Feather"})[settings.AuraStyle],6) end
     if settings.Footsteps or settings.Jump or settings.Landing or settings.Surge then
-        for i=1,9 do
-            local slot={floor=sprite(world,"Break",true),bits={}}
-            for j=1,6 do slot.bits[j]=sprite(world,j%2==0 and "Star" or "Feather") end
-            fx.pool[i]=slot
-        end
+        for i=1,3 do fx.pool[i]=burstSlot() end
         pcall(texture,"Lotus")
     end
     if settings.Echoes and not settings.ReduceMotion then
@@ -15346,15 +15448,22 @@ local function createWorld(char,model)
 end
 local function burst(fx,key,cf,scale)
     if not cf or #fx.pool==0 then return end
-    fx.index=fx.index%#fx.pool+1
-    local v=fx.pool[fx.index]
+    local pool=fx.pool
+    local index=1
+    for i=1,#pool do
+        local slot=pool[i]
+        if not slot.key then index=i break end
+        if slot.start<pool[index].start then index=i end
+    end
+    if pool[index].key and #pool<9 then
+        index=#pool+1
+        pool[index]=burstSlot()
+    end
+    local v=pool[index]
     v.key,v.cf,v.start,v.size=key,cf,elapsed,scale
     v.side=fx.foot
     extra.cueBurst(key)
     extra.prepareBurst(v,key)
-end
-local function animateBurst(v)
-    extra.hitFrame(v)
 end
 do
     local C,A,V=CFrame.new,CFrame.Angles,Vector3.new
@@ -15424,7 +15533,7 @@ do
         m.cool=0
         return m
     end
-    local function candyAnchor(m,cf,k)
+    local function candyAnchor(cf,k)
         local tool=character and character:FindFirstChildOfClass("Tool")
         local grip=tool and tool:FindFirstChild("Handle")
         local held=grip and grip:IsA("BasePart")
@@ -15439,7 +15548,7 @@ do
         return cf*V(1.41*k,-.76*k,0),root
     end
     local function cane(m,cf,t,k,alpha,power,warp,dt)
-        local point,source=candyAnchor(m,cf,k)
+        local point,source=candyAnchor(cf,k)
         local delta=m.prev and (point-m.prev).Magnitude or 0
         local hidden=warp or m.source~=source or delta>7*k or alpha<.24
         local tint=effectColor("WinterCane")
@@ -16076,21 +16185,20 @@ local function updateWorld(dt)
     local inside=view<=0
     local power=math.clamp(fx.speed/16,0,1)
     local gain=settings.Intensity/80
-    fx.mount.CFrame=cf
+    if fx.mount.CFrame~=cf then fx.mount.CFrame=cf end
     for _,v in ipairs(fx.trails) do
-        local orbit=v.key=="Ribbons"
         local x=t*2.28+.39*math.sin(t*2.11)+(v.side<0 and math.pi or 0)
         local wide=2.72+.39*math.sin(t*1.41+v.side)
         local lift=-.64+math.sin(x*2+.45)*.96+.53*v.side+.34*math.sin(x)+.63*power*math.sin(x+1.9*v.side)
         local height=lift-.25*power
         local center=Vector3.new(wide*math.cos(x),height,2.23*math.sin(x)+.07+1.31*power)
         local bend=Vector3.new(.31*math.cos(x),1,.37*math.sin(x))
-        local spread=bend*(v.width*k*.5*(orbit and 1 or .62+power*.5)*gain)
+        local spread=bend*(v.width*k*.5*gain)
         if v.layer=="silk" then center+=bend*(.16*math.sin(x*2.21+v.side*.57)) end
         v.a.Position=center*k+spread
         v.b.Position=center*k-spread
         local hide=inside or intro~=nil or warp or extra.viewGain<.29
-        v.t.Enabled=not hide and (orbit or power>.08)
+        v.t.Enabled=not hide
         if warp or (hide and not v.inside) then v.t:Clear() end
         v.inside=hide
         local c=effectColor(v.key)
@@ -16103,10 +16211,18 @@ local function updateWorld(dt)
     if fx.path then flow(fx,cf,k,warp) end
     local dir=distance>.01 and move.Unit or cf.LookVector
     local air=humanoid.FloorMaterial==Enum.Material.Air
-    local function ground(offset) return surface(cf.Position+(offset or Vector3.zero),dir,5*k+2) end
+    local groundCF,checked
+    local function ground(offset)
+        if offset then return surface(cf.Position+offset,dir,5*k+2) end
+        if not checked then
+            groundCF=surface(cf.Position,dir,5*k+2)
+            checked=true
+        end
+        return groundCF
+    end
     if fx.drift then extra.cloudFrame(fx.drift,cf,k,dt,move,warp,camera,ground) end
     if fx.hole then extra.eventHorizon(fx.hole,cf,k,t,camera) end
-    if fx.void then extra.voidFrame(fx.void,cf,k,t,camera,ground,dt,warp) end
+    if fx.void then extra.voidFrame(fx.void,cf,k,camera,ground,dt,warp) end
     if fx.crown then extra.drawCrown(fx.crown,head,k,eye,t) end
     if fx.wings then dawn.frame(fx.wings,cf,t,k,inside,warp,dt,power,air) end
     if fx.tideDirty then
@@ -16146,7 +16262,7 @@ local function updateWorld(dt)
         burst(fx,"Landing",ground(),7.6*k)
         burst(fx,"Surge",ground(),5*k)
     end
-    for _,v in ipairs(fx.pool) do if v.key then animateBurst(v) end end
+    for _,v in ipairs(fx.pool) do if v.key then extra.hitFrame(v) end end
     for _,s in ipairs(fx.orbit) do
         local i,key=s.i,s.key
         local c=effectColor(key)
@@ -16600,7 +16716,7 @@ do
         if spec[9] then extra.cast(m,"carving",style,spec[9],spec[11],spec[10],(style=="Moonrise" or style=="Lotus") and Enum.Material.SmoothPlastic or Enum.Material.Neon) end
         return m
     end
-    extra.returnFrame=function(m,time)
+    extra.returnFrame=function(m)
         if m.epoch~=m.start or not m.cf then
             m.epoch=m.start m.prev=-1
             m.cf=m.base
@@ -16657,7 +16773,7 @@ local function updateSpawn()
     end
     if not spawnFX then return end
     local a=elapsed-spawnFX.start
-    extra.returnFrame(spawnFX,a)
+    extra.returnFrame(spawnFX)
     if a>=spawnFX.score[2] then stopSpawn() else extra.performSpawn(spawnFX,a) end
 end
 
@@ -16891,7 +17007,7 @@ local function createOverlay()
     if settings.Grade=="Off" and not settings.SpeedLines and not settings.Cursor and not settings.EdgeGlow then return end
     local g=gui("AscendVisualOverlay",50)
     g.Enabled=not intro
-    overlay={gui=g,lines={},cursor={},index=0,time=0,lastMouse=nil}
+    overlay={gui=g,lines={},cursor={}}
 
     if settings.EdgeGlow then overlay.edge=glass.edge(g,5) end
     if settings.Grade~="Off" then
@@ -17417,7 +17533,6 @@ local function closeIntro(immediate)
     if not intro then return end
     if immediate or not intro.closing then pcall(audio.endIntro) end
     if not immediate then if not intro.closing then intro.closing=true; intro.closeTime=0 end; return end
-    introVersion=introVersion+1
     disconnect(introConnections)
     local restore=intro.restore
     destroy(intro.gui); intro=nil
@@ -17488,7 +17603,7 @@ local function assembledPortrait(source)
 end
 local function animatedPortrait(current)
     local previous,signature
-    for i=1,12 do
+    for _=1,12 do
         if not current() then return end
         local model=resolve(player.Character)
         if readyPortrait(model) then
@@ -18060,11 +18175,11 @@ do
 end
 local function openIntro()
     if not kit.Alive then return end
-    closeIntro(true); introVersion=introVersion+1
+    closeIntro(true)
     local g=gui("AscendStartup",2147483647)
     local base=frame(g,{Size=UDim2.fromScale(1,1),BackgroundColor3=Color3.fromRGB(5,5,7),BorderSizePixel=0,Active=true,ClipsDescendants=true})
 
-    local s={gui=g,base=base,time=0,stars={},curtains={},closing=false,progress=0}; intro=s
+    local s={gui=g,base=base,time=0,stars={},closing=false}; intro=s
     local ui=ctx.Ascend.ScreenGui
     if ui then s.restore=ctx.Window.PreIntroEnabled if s.restore==nil then s.restore=ui.Enabled end ui.Enabled=false end
     ctx.Ascend.StartupOpen=true
@@ -18326,7 +18441,8 @@ do
     local function rainSize(w)
         local half=w.snow and settings.SnowRange or settings.RainRange
         local inner=math.min(21,half)
-        for i,u in ipairs(w.streaks) do
+        for slot,u in ipairs(w.streaks) do
+        local i=slot>=14 and slot+1 or slot
             local row=i<=9 and i or i-9
             local x,z=(row-1)%3-1,math.floor((row-1)/3)-1
             local span=inner*2/3
@@ -18335,7 +18451,7 @@ do
                 local band=half-inner
                 width=x==0 and 2*inner or math.max(.1,band)
                 depth=z==0 and 2*inner or math.max(.1,band)
-                u.skip=band<=0 or row==5
+                u.skip=band<=0
                 span=inner+band*.5
                 u.baseRate=math.clamp(band*(w.snow and .72 or 2.3),10,w.snow and 47 or 87)*w.density
                 u.e.Rate=u.baseRate
@@ -18351,7 +18467,7 @@ do
     end
     local function build(char)
         local snow=settings.Weather=="Snow"
-        local w={char=char,folder=make("Folder",workspace,{Name="AscendWeather"}),snow=snow,patches={},prints={},streaks={},rings={},phase=0,foot=1,travel=0,index=0,scan=0,cell=0,lastTick=0,rng=Random.new(452)}
+        local w={char=char,folder=make("Folder",workspace,{Name="AscendWeather"}),snow=snow,patches={},prints={},streaks={},rings={},foot=1,travel=0,index=0,scan=0,cell=0,lastTick=0,rng=Random.new(452)}
         weather=w
         if snow then schedule(w) end
         w.ray=RaycastParams.new()
@@ -18375,8 +18491,8 @@ do
             return w
         end
         for i=1,18 do
+        if i==14 then continue end
             local p=anchor(w.folder,snow and "Flurries" or "Rain")
-            p.Size=Vector3.new(14,.15,14)
             local e=make("ParticleEmitter",p,{
                 Enabled=false,Texture="rbxasset://textures/particles/smoke_main.dds",
                 EmissionDirection=Enum.NormalId.Bottom,
@@ -18386,22 +18502,16 @@ do
                 Speed=snow and NumberRange.new(5.2,6.6) or NumberRange.new(46,52),
                 SpreadAngle=snow and Vector2.new(12,12) or Vector2.new(.65,.65),
                 Acceleration=snow and Vector3.new(1.3,-.8,.6) or Vector3.new(5,-17,1),
-                Squash=NumberSequence.new(snow and 0 or -3.3),
-                Size=snow and seq(.05,.19,.157,.028) or seq(.08,.32,.28,.03),
+                Squash=NumberSequence.new(snow and 0 or -3.54),
+                Size=snow and seq(.05,.19,.157,.028) or (i<=9 and seq(.07,.345,.325,.06) or seq(.08,.44,.42,.09)),
                 Color=ColorSequence.new(snow and Color3.fromRGB(241,248,255) or Color3.fromRGB(180,213,252)),
-                Transparency=snow and seq(1,.03,.08,1) or seq(1,.19,.28,1),
-                LightInfluence=.13,LightEmission=snow and .24 or .38,LockedToPart=false
+                Transparency=snow and seq(1,.03,.08,1) or seq(1,.083,.14,1),
+                LightInfluence=snow and .13 or 0,LightEmission=snow and .24 or .61,LockedToPart=false
             })
             if snow then
                 pcall(function() e.TextureContent=texture("FXSnow") end)
-            else
-                e.Squash=NumberSequence.new(-3.54)
-                e.Size=i<=9 and seq(.07,.345,.325,.06) or seq(.08,.44,.42,.09)
-                e.Transparency=seq(1,.083,.14,1)
-                e.LightInfluence=0
-                e.LightEmission=.61
             end
-            w.streaks[i]={p=p,e=e,baseRate=e.Rate,x=((i-1)%3-1)*14,z=(math.floor((i-1)/3)-1)*14}
+        w.streaks[#w.streaks+1]={p=p,e=e,baseRate=e.Rate}
         end
         rainSize(w)
         if w.rain then
@@ -18513,7 +18623,7 @@ do
         if v.sole then v.sole.ImageTransparency=.05 end
         for _,f in ipairs(v.marks) do f.BackgroundTransparency=.18 end
     end
-    local function mist(w,pos,d,dt,shade)
+    local function mist(w,pos,shade)
         local old=elapsed>=(w.cloudTick or 0)
         if old then w.cloudTick=elapsed+.28 end
         local calm=settings.ReduceMotion
@@ -18548,7 +18658,7 @@ do
             else v.s.g.Enabled=false end
         end
     end
-    local function wind(w,pos,d,dt)
+    local function wind(w,pos)
         local c=effectColor(w.rain and "RainTint" or w.snow and "SnowTint" or "BloomTint")
         local slow=settings.ReduceMotion
         local t=elapsed*(slow and .21 or 1)
@@ -18579,11 +18689,11 @@ do
         end
         w.shade=c
         if settings.WeatherGusts then
-            mist(w,pos,d,dt,c)
+            mist(w,pos,c)
         end
         return c
     end
-    local function settle(w,v,age,pos,r,shade)
+    local function settle(w,v,age,pos,r)
         if not settings.BlossomRest or r>15 or age<.68 then return end
         if not v.seeded then
             v.seeded=true
@@ -18611,12 +18721,12 @@ do
             else s.g.Enabled=false end
         end
     end
-    local function weatherFrame(w,r,dt)
+    local function weatherFrame(w,r)
         local pos=r.Position
         local delta=pos-(w.last or pos)
         local dist=Vector3.new(delta.X,0,delta.Z).Magnitude
         w.last=pos
-        local shade=wind(w,pos,dist,dt)
+        local shade=wind(w,pos)
         if w.petals then
             litter(w,shade,pos)
             if elapsed>=w.lastTick or delta.Magnitude>10 then
@@ -18653,7 +18763,7 @@ do
                 local point=base+Vector3.new((3+w.gust*4.3)*(age-.5)+math.sin(phase),
                     (far and 15 or 9)-(far and 18 or 12)*age+.31*math.cos(phase*2),1.5*math.cos(phase*.72))
                 local offset=(point-pos)*Vector3.new(1,0,1)
-                settle(w,v,age,point,r,shade)
+                settle(w,v,age,point,r)
                 local d=offset.Magnitude
                 local opacity=math.min(1,age*7,(1-age)*9,math.max(0,(range-d)*.52))
                 if opacity<=.001 then v.art.g.Enabled=false if v.star then v.star.g.Enabled=false end continue end
@@ -18736,7 +18846,7 @@ do
                     w.scan=elapsed+(w.todo>0 and .043 or .42)
                     local center=Vector3.new(x,pos.Y,z)
                     local count=w.todo>0 and math.min(w.todo,math.clamp(math.ceil(#w.offsets/25),10,36)) or 6
-                    for i=1,count do
+                    for _=1,count do
                         w.cell=w.cell%#w.offsets+1
                         patch(w,center+w.offsets[w.cell])
                     end
@@ -18813,14 +18923,14 @@ do
         end)
     end
     scene.stop=function() reset() projection.stop() audio.stop() end
-    scene.tick=function(dt)
+    scene.tick=function()
         if intro or settings.Weather=="Off" or not root or not root.Parent or not humanoid or humanoid.Health<=0 then
             if weather then reset() end
             audio.weather("Off",false)
             return
         end
         if weather and weather.char~=root.Parent then reset() end
-        weatherFrame(weather or build(root.Parent),root,dt)
+        weatherFrame(weather or build(root.Parent),root)
         audio.weather(settings.Weather,weather.open)
     end
 end
@@ -19638,7 +19748,7 @@ local ok,err=pcall(function()
     connect(run.RenderStepped,function(dt)
         if not kit.Alive then return end
 
-        local rawDt=dt; local spawnDt=math.min(dt,.25); elapsed=elapsed+rawDt; poll=poll+dt
+        elapsed+=dt; poll+=dt
 		if perf.checkIdle or perf.idle == nil then
 			perf.checkIdle = false
 			perf.idle = settings.Weather == "Off" and not settings.EdgeGlow
@@ -19649,8 +19759,9 @@ local ok,err=pcall(function()
 				end
 			end
 		end
-		if (not ctx.Window.Visible or ctx.Window.Minimized) and perf.idle and not intro and not perf.preview and not spawnPending and not spawnFX
-			and not rebuild and not pending and not overlayDirty and poll < .5 then return end
+        local idle=perf.idle and not intro and not perf.preview and not spawnPending and not spawnFX
+            and not extra.winterBurst and not (effects and (effects.preview or effects.winter or effects.tideDirty))
+        if idle and not rebuild and not pending and not overlayDirty and poll<.5 then return end
         if not pending and ((rebuild or overlayDirty) and elapsed-lastBuild>=.2 or poll>=.5) then
             poll=0; pending=true
             task.defer(function()
@@ -19680,10 +19791,10 @@ local ok,err=pcall(function()
         end
         local ok,speed=pcall(updateWorld,dt)
         if not ok then perf.failure("World update",speed) failedCharacter,failedModel,failedRoot=character,visual,root; clearWorld(); speed=0 end
-        if speed==0 and root and root.Parent then local v=root.AssemblyLinearVelocity; speed=Vector3.new(v.X,0,v.Z).Magnitude end
-        if not pcall(scene.tick,dt) then scene.reset() end
+        if speed==0 and overlay and #overlay.lines>0 and not intro and root and root.Parent then local v=root.AssemblyLinearVelocity; speed=Vector3.new(v.X,0,v.Z).Magnitude end
+        if not pcall(scene.tick) then scene.reset() end
 		if spawnPending or spawnFX then
-			local ok, err = pcall(updateSpawn, spawnDt)
+			local ok, err = pcall(updateSpawn)
 			if not ok then
 				perf.failure("Spawn", err)
 				spawnPending = nil
@@ -19705,7 +19816,7 @@ local ok,err=pcall(function()
 			end
 		end
 		if perf.preview then
-			local ok, err = pcall(extra.updatePreview, rawDt)
+			local ok, err = pcall(extra.updatePreview, dt)
 			if not ok then
 				perf.failure("Preview", err)
 				extra.finishPreview(false)
@@ -20574,7 +20685,7 @@ end
 		pcall(function() page:ResetScrollVelocity() end)
 		page.CanvasPosition = Vector2.zero
 		if not section then return end
-		if not section.Expanded or section.Animating or section.PendingRows then
+		if not section.Expanded or section.Animating or section.PendingRows or section.DeferredViews then
 			section:_SetExpanded(true, true)
 		end
 
@@ -20835,7 +20946,7 @@ end
 		end
 		self.ActiveTab = tab
 		for _, section in ipairs(tab.Sections) do
-			if section.Expanded and section.PendingRows then section:_Materialize() end
+			if section.Expanded and (section.PendingRows or section.DeferredViews) then section:_Materialize() end
 		end
 		tab:_SetActive(true, instant)
 		for _, category in ipairs(self.Categories or {}) do
@@ -20979,7 +21090,6 @@ end
 		tab.Left = left
 		tab.Right = right
 
-		PressScale(button)
 		button.MouseEnter:Connect(function()
 			if not tab.Active then
 				Tween(button, { BackgroundTransparency = 0 }, Motion.Fast)
@@ -21502,7 +21612,7 @@ end
 		return record
 	end
 
-	local function AttachLock(element, holder)
+	local function AttachLock(element, holder, mount)
 		local saved = {}
 		local switched = {}
 		element.Locked = false
@@ -21510,6 +21620,10 @@ end
 			state = state == true
 			if self.Locked == state then
 				return
+			end
+			if mount then
+				mount()
+				mount = nil
 			end
 			self.Locked = state
 			if state then
@@ -21637,25 +21751,27 @@ end
 		local name = tostring(options.Name or "Toggle")
 		local description = options.Description
 		local holder = BuildTile(self, description and 46 or 36)
-		Padding(holder, 0, 8, 0, 10)
-		Row(holder, 8)
-		local title = BuildLabelBlock(holder, name, description)
+		local title, toggle
+		local tooltip = options.Tooltip
 		local hovering = false
-		local toggle
 		toggle = BuildToggle(holder, options, self, function(on, instant)
 			Tween(title, { TextColor3 = (on or hovering) and Theme.Text or Theme.TextDim }, instant and 0 or Motion.Base)
-		end)
-		HoverTile(holder, function()
-			hovering = true
-			Tween(title, { TextColor3 = Theme.Text }, Motion.Fast)
 		end, function()
-			hovering = false
-			if not toggle.Value then
-				Tween(title, { TextColor3 = Theme.TextDim }, Motion.Fast)
-			end
+			Padding(holder, 0, 8, 0, 10)
+			Row(holder, 8)
+			title = BuildLabelBlock(holder, name, description)
+			HoverTile(holder, function()
+				hovering = true
+				Tween(title, { TextColor3 = Theme.Text }, Motion.Fast)
+			end, function()
+				hovering = false
+				if not toggle.Value then
+					Tween(title, { TextColor3 = Theme.TextDim }, Motion.Fast)
+				end
+			end)
+			holder:SetAttribute("AscendSwitchOnly", true)
+			AttachTooltip(title, tooltip)
 		end)
-		holder:SetAttribute("AscendSwitchOnly", true)
-		AttachTooltip(title, options.Tooltip)
 		self:_Register(name, holder)
 		return toggle
 	end
@@ -21730,193 +21846,8 @@ end
 		})
 
 		local holder = BuildTile(self, 54, "Frame")
-		local top = Create("Frame", {
-			Position = UDim2.fromOffset(10, 5),
-			Size = UDim2.new(1, -18, 0, 22),
-			BackgroundTransparency = 1,
-			Parent = holder,
-		})
-		Row(top, 8)
-		local title = Text({
-			Text = name,
-			Size = UDim2.new(0, 0, 1, 0),
-			TextColor3 = Theme.TextDim,
-			TextTruncate = Enum.TextTruncate.AtEnd,
-			LayoutOrder = 1,
-			Parent = top,
-		})
-		Fill(title)
-		local valuePill = Create("Frame", {
-			Size = UDim2.fromOffset(0, 22),
-			AutomaticSize = Enum.AutomaticSize.X,
-			BackgroundColor3 = Theme.Raised,
-			BackgroundTransparency = .4,
-			LayoutOrder = 2,
-			Parent = top,
-		})
-		Round(valuePill, 4)
-		local valueStroke = Stroke(valuePill, Theme.LineStrong, .62)
-		Padding(valuePill, 0, 7, 0, 7)
-		local valueBox = Create("TextBox", {
-			Size = UDim2.new(0, UserInputService.TouchEnabled and (range and 88 or 54) or 0, 1, 0),
-			AutomaticSize = UserInputService.TouchEnabled and Enum.AutomaticSize.None or Enum.AutomaticSize.X,
-			BackgroundTransparency = 1,
-			FontFace = Fonts.SemiBold,
-			TextSize = 12,
-			TextColor3 = Theme.Text,
-			ClearTextOnFocus = false,
-			Name = "SliderValue",
-ShowNativeInput = UserInputService.TouchEnabled,
-TextEditable = true,
-ZIndex = 6,
-			Parent = valuePill,
-		})
-		Create("UISizeConstraint", {
-    MinSize = Vector2.new(UserInputService.TouchEnabled and (range and 76 or 44) or 22, 20),
-    Parent = valueBox,
-})
-local function numericText(raw)
-    local v = raw:match("^%s*(.-)%s*$")
-    if suffix ~= "" and v:sub(-#suffix) == suffix then v = v:sub(1,-#suffix-1) end
-    v = v:gsub("−","-"):gsub(",","."):match("^%s*(.-)%s*$")
-    if not v:match("^[%+%-]?%d*%.?%d*$") then return nil end
-    local number = tonumber(v)
-    if number and math.abs(number) < math.huge then return number end
-end
-		local track = Create("Frame", {
-			Position = UDim2.fromOffset(12, 38),
-			Size = UDim2.new(1, -24, 0, 4),
-			BackgroundColor3 = Theme.Raised,
-			Parent = holder,
-		})
-		Round(track, 2)
-		local fill = Create("Frame", {
-			Size = UDim2.fromScale(0, 1),
-			BackgroundColor3 = Color3.new(1, 1, 1),
-			ZIndex = 1,
-			Parent = track,
-		})
-		Round(fill, 2)
-		local fillGradient = TrackGradient(Create("UIGradient", {
-			Color = Contact.silver(),
-			Rotation = Theme.GradientRotation,
-			Parent = fill,
-		}))
-		local function makeKnob()
-			local knob = Create("Frame", {
-				AnchorPoint = Vector2.new(0.5, 0.5),
-				Position = UDim2.fromScale(0, 0.5),
-				Size = UDim2.fromOffset(12, 12),
-				BackgroundColor3 = Theme.Text,
-				ZIndex = 3,
-				Parent = track,
-			})
-			Pill(knob)
-			local ring = Stroke(knob, Theme.Surface, .1, 1.5)
-			return knob, ring
-		end
-		local knobA, ringA = makeKnob()
-		local knobB, ringB = nil, nil
-		if range then
-			knobB, ringB = makeKnob()
-		end
-		local hitbox = Create("TextButton", {
-			Position = UDim2.fromOffset(4, 28),
-			Size = UDim2.new(1, -8, 0, 22),
-			BackgroundTransparency = 1,
-			ZIndex = 4,
-			Parent = holder,
-		})
-
-		local dragging = false
-		local dragInput = nil
-		local activeKnob = 1
-		local hovering = false
-
-		local function percentOf(value)
-			local span = maximum - minimum
-			if span == 0 then
-				return 0
-			end
-			return (value - minimum) / span
-		end
-
-		local function floatValue(show)
-			local gui = Library.ScreenGui
-			if not gui then return end
-			local tip = Library.DragTip
-			if not show then
-				if not tip or tip.Active ~= slider then return end
-				tip.Active = nil
-				tip.Token += 1
-				local token = tip.Token
-				local duration = Contact.reduced() and 0 or .15
-				Tween(tip.Scale, {Scale = .8}, duration)
-				Tween(tip.Box, {GroupTransparency = 1}, duration)
-				task.delay(duration, function()
-					if tip.Token == token and tip.Box.Parent then tip.Box.Visible = false end
-				end)
-				return
-			end
-			if not tip then
-				local box = Create("CanvasGroup", {
-					Name = "SliderReadout", AnchorPoint = Vector2.new(.5,1), BackgroundColor3 = Theme.Accent,
-					Size = UDim2.fromOffset(54,25), Visible = false, ZIndex = 260, Parent = gui,
-				})
-				Round(box, 6)
-				local label = Text({
-					Size = UDim2.fromScale(1,1), TextXAlignment = Enum.TextXAlignment.Center, FontFace = Fonts.SemiBold,
-					TextSize = 13, TextColor3 = Theme.OnAccent, Parent = box,
-				})
-				tip = { Box = box, Label = label, Scale = Create("UIScale", { Parent = box }), Token = 0 }
-				Library.DragTip = tip
-			end
-			local current = range and slider.Value[activeKnob] or slider.Value
-			local display = format(current)
-			local width = math.max(46, (utf8.len(display) or #display) * 8 + 18)
-			local box = tip.Box
-			local x = track.AbsolutePosition.X - gui.AbsolutePosition.X + track.AbsoluteSize.X * percentOf(current)
-			local y = track.AbsolutePosition.Y - gui.AbsolutePosition.Y
-			local margin = width * .5 + 5
-			x = math.clamp(x, margin, math.max(margin, gui.AbsoluteSize.X - margin))
-			local lift = UserInputService.TouchEnabled and 36 or 13
-			box.Position = UDim2.fromOffset(x, y >= 28 + lift and y - lift or y + 42)
-			box.Size = UDim2.fromOffset(width,25)
-			box.BackgroundColor3 = Theme.Accent
-			tip.Label.TextColor3 = Theme.OnAccent
-			tip.Label.Text = display
-			if tip.Active ~= slider then
-				tip.Active = slider
-				tip.Token += 1
-				box.Visible = true
-				box.GroupTransparency = .6
-				tip.Scale.Scale = .82
-				local duration = Contact.reduced() and 0 or .15
-				Tween(tip.Scale, { Scale = 1 }, duration, Enum.EasingStyle.Back)
-				Tween(box, { GroupTransparency = 0 }, duration)
-			end
-		end
-		local function render(instant)
-			local duration = (instant or dragging) and 0 or 0.08
-			if range then
-				local low = percentOf(slider.Value[1])
-				local high = percentOf(slider.Value[2])
-				Tween(fill, { Position = UDim2.fromScale(low, 0), Size = UDim2.fromScale(high - low, 1) }, duration)
-				Tween(knobA, { Position = UDim2.fromScale(low, 0.5) }, duration)
-				Tween(knobB, { Position = UDim2.fromScale(high, 0.5) }, duration)
-				if not valueBox:IsFocused() then
-					valueBox.Text = format(slider.Value[1]) .. " to " .. format(slider.Value[2])
-				end
-			else
-				local percent = percentOf(slider.Value)
-				Tween(fill, { Size = UDim2.fromScale(percent, 1) }, duration)
-				Tween(knobA, { Position = UDim2.fromScale(percent, 0.5) }, duration)
-				if not valueBox:IsFocused() then
-					valueBox.Text = format(slider.Value)
-				end
-			end
-		end
-
+		local updateView
+		local tooltip = options.Tooltip
 		function slider:Set(value, silent)
 			local new = if self.PreservePrecision and (silent or Library.LoadingConfig)
 				then math.clamp(tonumber(value) or minimum, minimum, maximum) else normalize(value)
@@ -21928,13 +21859,7 @@ end
 			end
 			self.Value = new
 			SetFlag(self)
-			if dragging then floatValue(true) end
-			if changed then
-				render(false)
-			elseif not valueBox:IsFocused() then
-				local display = range and (format(new[1]) .. " to " .. format(new[2])) or format(new)
-				if valueBox.Text ~= display then valueBox.Text = display end
-			end
+			if updateView then updateView(changed, new) end
 			if changed and not silent then
 				SafeCall(self.Callback, CloneValue(new))
 			end
@@ -21949,141 +21874,338 @@ end
 			return CloneValue(self.Value)
 		end
 
-		local function valueAt(x)
-			local width = track.AbsoluteSize.X
-			if width <= 0 then
-				return nil
+		Contact.stage(self, function()
+			local top = Create("Frame", {
+				Position = UDim2.fromOffset(10, 5),
+				Size = UDim2.new(1, -18, 0, 22),
+				BackgroundTransparency = 1,
+				Parent = holder,
+			})
+			Row(top, 8)
+			local title = Text({
+				Text = name,
+				Size = UDim2.new(0, 0, 1, 0),
+				TextColor3 = Theme.TextDim,
+				TextTruncate = Enum.TextTruncate.AtEnd,
+				LayoutOrder = 1,
+				Parent = top,
+			})
+			Fill(title)
+			local valuePill = Create("Frame", {
+				Size = UDim2.fromOffset(0, 22),
+				AutomaticSize = Enum.AutomaticSize.X,
+				BackgroundColor3 = Theme.Raised,
+				BackgroundTransparency = .4,
+				LayoutOrder = 2,
+				Parent = top,
+			})
+			Round(valuePill, 4)
+			local valueStroke = Stroke(valuePill, Theme.LineStrong, .62)
+			Padding(valuePill, 0, 7, 0, 7)
+			local valueBox = Create("TextBox", {
+				Size = UDim2.new(0, UserInputService.TouchEnabled and (range and 88 or 54) or 0, 1, 0),
+				AutomaticSize = UserInputService.TouchEnabled and Enum.AutomaticSize.None or Enum.AutomaticSize.X,
+				BackgroundTransparency = 1,
+				FontFace = Fonts.SemiBold,
+				TextSize = 12,
+				TextColor3 = Theme.Text,
+				ClearTextOnFocus = false,
+				Name = "SliderValue",
+	ShowNativeInput = UserInputService.TouchEnabled,
+	TextEditable = true,
+	ZIndex = 6,
+				Parent = valuePill,
+			})
+			Create("UISizeConstraint", {
+	    MinSize = Vector2.new(UserInputService.TouchEnabled and (range and 76 or 44) or 22, 20),
+	    Parent = valueBox,
+	})
+	local function numericText(raw)
+	    local v = raw:match("^%s*(.-)%s*$")
+	    if suffix ~= "" and v:sub(-#suffix) == suffix then v = v:sub(1,-#suffix-1) end
+	    v = v:gsub("−","-"):gsub(",","."):match("^%s*(.-)%s*$")
+	    if not v:match("^[%+%-]?%d*%.?%d*$") then return nil end
+	    local number = tonumber(v)
+	    if number and math.abs(number) < math.huge then return number end
+	end
+			local track = Create("Frame", {
+				Position = UDim2.fromOffset(12, 38),
+				Size = UDim2.new(1, -24, 0, 4),
+				BackgroundColor3 = Theme.Raised,
+				Parent = holder,
+			})
+			Round(track, 2)
+			local fill = Create("Frame", {
+				Size = UDim2.fromScale(0, 1),
+				BackgroundColor3 = Color3.new(1, 1, 1),
+				ZIndex = 1,
+				Parent = track,
+			})
+			Round(fill, 2)
+			local fillGradient = TrackGradient(Create("UIGradient", {
+				Color = Contact.silver(),
+				Rotation = Theme.GradientRotation,
+				Parent = fill,
+			}))
+			local function makeKnob()
+				local knob = Create("Frame", {
+					AnchorPoint = Vector2.new(0.5, 0.5),
+					Position = UDim2.fromScale(0, 0.5),
+					Size = UDim2.fromOffset(12, 12),
+					BackgroundColor3 = Theme.Text,
+					ZIndex = 3,
+					Parent = track,
+				})
+				Pill(knob)
+				local ring = Stroke(knob, Theme.Surface, .1, 1.5)
+				return knob, ring
 			end
-			local percent = math.clamp((x - track.AbsolutePosition.X) / width, 0, 1)
-			return minimum + (maximum - minimum) * percent
-		end
-
-		local function apply(x)
-			local value = valueAt(x)
-			if value == nil then
-				return
-			end
+			local knobA, ringA = makeKnob()
+			local knobB, ringB = nil, nil
 			if range then
-				local low, high = slider.Value[1], slider.Value[2]
-				if activeKnob == 1 then
-					low = math.min(value, high)
-				else
-					high = math.max(value, low)
+				knobB, ringB = makeKnob()
+			end
+			local hitbox = Create("TextButton", {
+				Position = UDim2.fromOffset(4, 28),
+				Size = UDim2.new(1, -8, 0, 22),
+				BackgroundTransparency = 1,
+				ZIndex = 4,
+				Parent = holder,
+			})
+
+			local dragging = false
+			local dragInput = nil
+			local activeKnob = 1
+			local hovering = false
+
+			local function percentOf(value)
+				local span = maximum - minimum
+				if span == 0 then
+					return 0
 				end
-				slider:Set({ low, high })
-			else
-				slider:Set(value)
+				return (value - minimum) / span
 			end
-		end
 
-		local function setActive(state)
-			local function emphasize(knob,ring,selected)
-				local size = selected and 14 or 12
-				Tween(knob,{Size=UDim2.fromOffset(size,size)}, Motion.Fast)
-				Tween(ring, {Color=selected and Theme.Accent or Theme.Surface,
-					Transparency=selected and .72 or .1, Thickness=selected and 3.5 or 1.5}, Motion.Fast)
+			local function floatValue(show)
+				local gui = Library.ScreenGui
+				if not gui then return end
+				local tip = Library.DragTip
+				if not show then
+					if not tip or tip.Active ~= slider then return end
+					tip.Active = nil
+					tip.Token += 1
+					local token = tip.Token
+					local duration = Contact.reduced() and 0 or .15
+					Tween(tip.Scale, {Scale = .8}, duration)
+					Tween(tip.Box, {GroupTransparency = 1}, duration)
+					task.delay(duration, function()
+						if tip.Token == token and tip.Box.Parent then tip.Box.Visible = false end
+					end)
+					return
+				end
+				if not tip then
+					local box = Create("CanvasGroup", {
+						Name = "SliderReadout", AnchorPoint = Vector2.new(.5,1), BackgroundColor3 = Theme.Accent,
+						Size = UDim2.fromOffset(54,25), Visible = false, ZIndex = 260, Parent = gui,
+					})
+					Round(box, 6)
+					local label = Text({
+						Size = UDim2.fromScale(1,1), TextXAlignment = Enum.TextXAlignment.Center, FontFace = Fonts.SemiBold,
+						TextSize = 13, TextColor3 = Theme.OnAccent, Parent = box,
+					})
+					tip = { Box = box, Label = label, Scale = Create("UIScale", { Parent = box }), Token = 0 }
+					Library.DragTip = tip
+				end
+				local current = range and slider.Value[activeKnob] or slider.Value
+				local display = format(current)
+				local width = math.max(46, (utf8.len(display) or #display) * 8 + 18)
+				local box = tip.Box
+				local x = track.AbsolutePosition.X - gui.AbsolutePosition.X + track.AbsoluteSize.X * percentOf(current)
+				local y = track.AbsolutePosition.Y - gui.AbsolutePosition.Y
+				local margin = width * .5 + 5
+				x = math.clamp(x, margin, math.max(margin, gui.AbsoluteSize.X - margin))
+				local lift = UserInputService.TouchEnabled and 36 or 13
+				box.Position = UDim2.fromOffset(x, y >= 28 + lift and y - lift or y + 42)
+				box.Size = UDim2.fromOffset(width,25)
+				box.BackgroundColor3 = Theme.Accent
+				tip.Label.TextColor3 = Theme.OnAccent
+				tip.Label.Text = display
+				if tip.Active ~= slider then
+					tip.Active = slider
+					tip.Token += 1
+					box.Visible = true
+					box.GroupTransparency = .6
+					tip.Scale.Scale = .82
+					local duration = Contact.reduced() and 0 or .15
+					Tween(tip.Scale, { Scale = 1 }, duration, Enum.EasingStyle.Back)
+					Tween(box, { GroupTransparency = 0 }, duration)
+				end
 			end
-			emphasize(knobA,ringA,state and (not range or activeKnob==1))
-			if knobB then emphasize(knobB,ringB,state and activeKnob==2) end
-			Tween(title, { TextColor3 = (state or hovering) and Theme.Text or Theme.TextDim }, Motion.Fast)
-			Tween(valueStroke, { Color = state and Theme.Accent or Theme.LineStrong, Transparency = state and .25 or .62 }, Motion.Fast)
-			local hook = if state then options.OnDragStart else options.OnDragEnd
-			if type(hook) == "function" then
-				task.spawn(hook)
+			local function render(instant)
+				local duration = (instant or dragging) and 0 or 0.08
+				if range then
+					local low = percentOf(slider.Value[1])
+					local high = percentOf(slider.Value[2])
+					Tween(fill, { Position = UDim2.fromScale(low, 0), Size = UDim2.fromScale(high - low, 1) }, duration)
+					Tween(knobA, { Position = UDim2.fromScale(low, 0.5) }, duration)
+					Tween(knobB, { Position = UDim2.fromScale(high, 0.5) }, duration)
+					if not valueBox:IsFocused() then
+						valueBox.Text = format(slider.Value[1]) .. " to " .. format(slider.Value[2])
+					end
+				else
+					local percent = percentOf(slider.Value)
+					Tween(fill, { Size = UDim2.fromScale(percent, 1) }, duration)
+					Tween(knobA, { Position = UDim2.fromScale(percent, 0.5) }, duration)
+					if not valueBox:IsFocused() then
+						valueBox.Text = format(slider.Value)
+					end
+				end
 			end
-		end
+			updateView = function(changed, new)
+				if dragging then floatValue(true) end
+				if changed then
+					render(false)
+				elseif not valueBox:IsFocused() then
+					local display = range and (format(new[1]) .. " to " .. format(new[2])) or format(new)
+					if valueBox.Text ~= display then valueBox.Text = display end
+				end
+			end
+			local function valueAt(x)
+				local width = track.AbsoluteSize.X
+				if width <= 0 then
+					return nil
+				end
+				local percent = math.clamp((x - track.AbsolutePosition.X) / width, 0, 1)
+				return minimum + (maximum - minimum) * percent
+			end
 
-		local function onMove(input)
-			if dragging and MovesDrag(dragInput, input) then
+			local function apply(x)
+				local value = valueAt(x)
+				if value == nil then
+					return
+				end
+				if range then
+					local low, high = slider.Value[1], slider.Value[2]
+					if activeKnob == 1 then
+						low = math.min(value, high)
+					else
+						high = math.max(value, low)
+					end
+					slider:Set({ low, high })
+				else
+					slider:Set(value)
+				end
+			end
+
+			local function setActive(state)
+				local function emphasize(knob,ring,selected)
+					local size = selected and 14 or 12
+					Tween(knob,{Size=UDim2.fromOffset(size,size)}, Motion.Fast)
+					Tween(ring, {Color=selected and Theme.Accent or Theme.Surface,
+						Transparency=selected and .72 or .1, Thickness=selected and 3.5 or 1.5}, Motion.Fast)
+				end
+				emphasize(knobA,ringA,state and (not range or activeKnob==1))
+				if knobB then emphasize(knobB,ringB,state and activeKnob==2) end
+				Tween(title, { TextColor3 = (state or hovering) and Theme.Text or Theme.TextDim }, Motion.Fast)
+				Tween(valueStroke, { Color = state and Theme.Accent or Theme.LineStrong, Transparency = state and .25 or .62 }, Motion.Fast)
+				local hook = if state then options.OnDragStart else options.OnDragEnd
+				if type(hook) == "function" then
+					task.spawn(hook)
+				end
+			end
+
+			local function onMove(input)
+				if dragging and MovesDrag(dragInput, input) then
+					apply(input.Position.X)
+				end
+			end
+
+			local function stopDrag()
+				if not dragging then
+					return
+				end
+				dragging = false
+				floatValue(false)
+				dragInput = nil
+				MoveHandlers[onMove] = nil
+				setActive(false)
+				EndGrab(slider)
+			end
+
+			hitbox.InputBegan:Connect(function(input)
+				if not IsPrimary(input) or dragging or valueBox:IsFocused() then
+					return
+				end
+				if not BeginGrab(slider, holder, stopDrag) then
+					return
+				end
+				dragging = true
+				dragInput = input
+				DragState.Input = input
+				MoveHandlers[onMove] = true
+				if range then
+					local value = valueAt(input.Position.X) or minimum
+					local distanceLow = math.abs(value - slider.Value[1])
+					local distanceHigh = math.abs(value - slider.Value[2])
+					if distanceLow == distanceHigh then
+						activeKnob = value < slider.Value[1] and 1 or 2
+					else
+						activeKnob = distanceLow < distanceHigh and 1 or 2
+					end
+				end
+				setActive(true)
 				apply(input.Position.X)
-			end
-		end
+			end)
 
-		local function stopDrag()
-			if not dragging then
-				return
-			end
-			dragging = false
-			floatValue(false)
-			dragInput = nil
-			MoveHandlers[onMove] = nil
-			setActive(false)
-			EndGrab(slider)
-		end
-
-		hitbox.InputBegan:Connect(function(input)
-			if not IsPrimary(input) or dragging or valueBox:IsFocused() then
-				return
-			end
-			if not BeginGrab(slider, holder, stopDrag) then
-				return
-			end
-			dragging = true
-			dragInput = input
-			DragState.Input = input
-			MoveHandlers[onMove] = true
-			if range then
-				local value = valueAt(input.Position.X) or minimum
-				local distanceLow = math.abs(value - slider.Value[1])
-				local distanceHigh = math.abs(value - slider.Value[2])
-				if distanceLow == distanceHigh then
-					activeKnob = value < slider.Value[1] and 1 or 2
-				else
-					activeKnob = distanceLow < distanceHigh and 1 or 2
+			HoverTile(holder, function()
+				hovering = true
+				if not dragging then
+					Tween(title, { TextColor3 = Theme.Text }, Motion.Fast)
 				end
-			end
-			setActive(true)
-			apply(input.Position.X)
-		end)
+			end, function()
+				hovering = false
+				if not dragging then
+					Tween(title, { TextColor3 = Theme.TextDim }, Motion.Fast)
+				end
+			end)
+			valueBox.Focused:Connect(function()
+			if dragging then stopDrag() end
+	if UserInputService.TouchEnabled then
+	    local val = slider.Value
+	    valueBox.Text = range and (tostring(val[1]) .. " to " .. tostring(val[2])) or tostring(val)
+	end
+				Tween(valueStroke, { Color = Theme.Accent, Transparency = 0 }, Motion.Fast)
+				Tween(valuePill, { BackgroundTransparency = 0 }, Motion.Fast)
+			end)
+			valueBox.FocusLost:Connect(function()
+				Tween(valueStroke, { Color=Theme.LineStrong, Transparency=.62 }, Motion.Fast)
+				Tween(valuePill, { BackgroundTransparency=.4 }, Motion.Fast)
+				local raw = valueBox.Text
+				if range then
+				    local left,right = raw:match("^%s*(.-)%s+[tT][oO]%s+(.-)%s*$")
+				    if not left then left,right = raw:match("^%s*(.-)%s*[,;]%s*(.-)%s*$") end
+				    if not left then left,right = raw:match("^%s*(%S+)%s+(%S+)%s*$") end
+				    local low,high = left and numericText(left),right and numericText(right)
+				    if low and high and (not UserInputService.TouchEnabled or (math.min(low,high) >= minimum and math.max(low,high) <= maximum)) then slider:Set({low, high}) end
+				else
+				    local number = numericText(raw)
+				    if number and (not UserInputService.TouchEnabled or (number >= minimum and number <= maximum)) then slider:Set(number) end
+				end
+				render(true)
+			end)
 
-		HoverTile(holder, function()
-			hovering = true
-			if not dragging then
-				Tween(title, { TextColor3 = Theme.Text }, Motion.Fast)
-			end
-		end, function()
-			hovering = false
-			if not dragging then
-				Tween(title, { TextColor3 = Theme.TextDim }, Motion.Fast)
-			end
-		end)
-		valueBox.Focused:Connect(function()
-		if dragging then stopDrag() end
-if UserInputService.TouchEnabled then
-    local val = slider.Value
-    valueBox.Text = range and (tostring(val[1]) .. " to " .. tostring(val[2])) or tostring(val)
-end
-			Tween(valueStroke, { Color = Theme.Accent, Transparency = 0 }, Motion.Fast)
-			Tween(valuePill, { BackgroundTransparency = 0 }, Motion.Fast)
-		end)
-		valueBox.FocusLost:Connect(function()
-			Tween(valueStroke, { Color=Theme.LineStrong, Transparency=.62 }, Motion.Fast)
-			Tween(valuePill, { BackgroundTransparency=.4 }, Motion.Fast)
-			local raw = valueBox.Text
-			if range then
-			    local left,right = raw:match("^%s*(.-)%s+[tT][oO]%s+(.-)%s*$")
-			    if not left then left,right = raw:match("^%s*(.-)%s*[,;]%s*(.-)%s*$") end
-			    if not left then left,right = raw:match("^%s*(%S+)%s+(%S+)%s*$") end
-			    local low,high = left and numericText(left),right and numericText(right)
-			    if low and high and (not UserInputService.TouchEnabled or (math.min(low,high) >= minimum and math.max(low,high) <= maximum)) then slider:Set({low, high}) end
-			else
-			    local number = numericText(raw)
-			    if number and (not UserInputService.TouchEnabled or (number >= minimum and number <= maximum)) then slider:Set(number) end
-			end
+			OnTheme(function()
+				fillGradient.Color = Contact.silver()
+				fillGradient.Rotation = Theme.GradientRotation
+				ringA.Color = dragging and (not range or activeKnob==1) and Theme.Accent or Theme.Surface
+				if ringB then
+					ringB.Color = dragging and activeKnob==2 and Theme.Accent or Theme.Surface
+				end
+			end)
 			render(true)
+			AttachTooltip(title, tooltip)
 		end)
-
-		OnTheme(function()
-			fillGradient.Color = Contact.silver()
-			fillGradient.Rotation = Theme.GradientRotation
-			ringA.Color = dragging and (not range or activeKnob==1) and Theme.Accent or Theme.Surface
-			if ringB then
-				ringB.Color = dragging and activeKnob==2 and Theme.Accent or Theme.Surface
-			end
-		end)
-		render(true)
 		RegisterElement(slider)
-		AttachTooltip(title, options.Tooltip)
 		self:_Register(name, holder)
 		return slider
 	end
@@ -22103,93 +22225,98 @@ end
 			LayoutOrder = self:_Next(),
 			Parent = self.Frame,
 		})
-		Padding(wrapper, 3, 4, 3, 4)
-		local holder = Create("TextButton", {
-			Size = UDim2.fromScale(1, 1),
-			BackgroundColor3 = primary and Theme.Accent or Theme.Raised,
-			Parent = wrapper,
-		})
-		Round(holder, 8)
-		local stroke = Stroke(holder, primary and Theme.Accent or Theme.LineStrong, .55)
-		if primary then
-			Create("UIGradient", {
-				Rotation = 90,
-				Color = ColorSequence.new(Color3.new(1, 1, 1), Color3.fromRGB(205, 205, 220)),
+		local label
+		local tooltip, iconName = options.Tooltip, options.Icon
+		Contact.stage(self, function()
+			Padding(wrapper, 3, 4, 3, 4)
+			local holder = Create("TextButton", {
+				Size = UDim2.fromScale(1, 1),
+				BackgroundColor3 = primary and Theme.Accent or Theme.Raised,
+				Parent = wrapper,
+			})
+			Round(holder, 8)
+			local stroke = Stroke(holder, primary and Theme.Accent or Theme.LineStrong, .55)
+			if primary then
+				Create("UIGradient", {
+					Rotation = 90,
+					Color = ColorSequence.new(Color3.new(1, 1, 1), Color3.fromRGB(205, 205, 220)),
+					Parent = holder,
+				})
+			end
+			PressScale(holder)
+			local content = Create("Frame", {
+				AnchorPoint = Vector2.new(0.5, 0.5),
+				Position = UDim2.fromScale(0.5, 0.5),
+				Size = UDim2.new(1, -14, 1, 0),
+				BackgroundTransparency = 1,
 				Parent = holder,
 			})
-		end
-		PressScale(holder)
-		local content = Create("Frame", {
-			AnchorPoint = Vector2.new(0.5, 0.5),
-			Position = UDim2.fromScale(0.5, 0.5),
-			Size = UDim2.new(1, -14, 1, 0),
-			BackgroundTransparency = 1,
-			Parent = holder,
-		})
-		content.Name = "PressContent"
-		local buttonLayout=Row(content, 7)
-		buttonLayout.HorizontalAlignment=Enum.HorizontalAlignment.Center
-		local restIcon = primary and Theme.OnAccent or Theme.TextDim
-		local icon, tintIcon = Glyph(content, { options.Icon }, 16, restIcon, nil, { LayoutOrder = 1 })
-		local label = Text({
-			Text = name,
-			FontFace = Fonts.SemiBold,
-			TextSize = 13,
-			TextColor3 = primary and Theme.OnAccent or Theme.Text,
-			TextTruncate=Enum.TextTruncate.AtEnd,
-			Size = UDim2.new(0, 0, 1, 0),
-			AutomaticSize = Enum.AutomaticSize.X,
-			LayoutOrder = 2,
-			Parent = content,
-		})
+			content.Name = "PressContent"
+			local buttonLayout=Row(content, 7)
+			buttonLayout.HorizontalAlignment=Enum.HorizontalAlignment.Center
+			local restIcon = primary and Theme.OnAccent or Theme.TextDim
+			local icon, tintIcon = Glyph(content, { iconName }, 16, restIcon, nil, { LayoutOrder = 1 })
+			label = Text({
+				Text = button.Name,
+				FontFace = Fonts.SemiBold,
+				TextSize = 13,
+				TextColor3 = primary and Theme.OnAccent or Theme.Text,
+				TextTruncate=Enum.TextTruncate.AtEnd,
+				Size = UDim2.new(0, 0, 1, 0),
+				AutomaticSize = Enum.AutomaticSize.X,
+				LayoutOrder = 2,
+				Parent = content,
+			})
 
-		Create("UIFlexItem",{FlexMode=Enum.UIFlexMode.Shrink, Parent=label})
-		local function restBackground()
-			return primary and Theme.Accent or Theme.Raised
-		end
-		local function hoverBackground()
-			if primary then
-				return Tinted(Theme.Accent, 0.08)
+			Create("UIFlexItem",{FlexMode=Enum.UIFlexMode.Shrink, Parent=label})
+			local function restBackground()
+				return primary and Theme.Accent or Theme.Raised
 			end
-			return Theme.Hover
-		end
-		holder.MouseEnter:Connect(function()
-			Tween(holder, { BackgroundColor3 = hoverBackground() }, Motion.Fast)
-			if not primary then
-				Tween(stroke, {Color=Theme.TextFaint,Transparency=.5},Motion.Fast)
-				if icon then
-					tintIcon(Theme.Text)
+			local function hoverBackground()
+				if primary then
+					return Tinted(Theme.Accent, 0.08)
 				end
+				return Theme.Hover
 			end
-		end)
-		holder.MouseLeave:Connect(function()
-			Tween(holder, { BackgroundColor3 = restBackground() }, Motion.Fast)
-			if not primary then
-				Tween(stroke, {Color=Theme.LineStrong,Transparency=.55},Motion.Fast)
-				if icon then
-					tintIcon(Theme.TextDim)
-				end
-			end
-		end)
-		holder.Activated:Connect(function()
-		Contact.cue("Click")
-			SafeCall(button.Callback)
-		end)
-		if primary then
-			OnTheme(function()
-				holder.BackgroundColor3 = Theme.Accent
-				stroke.Color = Theme.Accent
-				label.TextColor3 = Theme.OnAccent
-				if icon then
-					tintIcon(Theme.OnAccent)
+			holder.MouseEnter:Connect(function()
+				Tween(holder, { BackgroundColor3 = hoverBackground() }, Motion.Fast)
+				if not primary then
+					Tween(stroke, {Color=Theme.TextFaint,Transparency=.5},Motion.Fast)
+					if icon then
+						tintIcon(Theme.Text)
+					end
 				end
 			end)
-		end
+			holder.MouseLeave:Connect(function()
+				Tween(holder, { BackgroundColor3 = restBackground() }, Motion.Fast)
+				if not primary then
+					Tween(stroke, {Color=Theme.LineStrong,Transparency=.55},Motion.Fast)
+					if icon then
+						tintIcon(Theme.TextDim)
+					end
+				end
+			end)
+			holder.Activated:Connect(function()
+			Contact.cue("Click")
+				SafeCall(button.Callback)
+			end)
+			if primary then
+				OnTheme(function()
+					holder.BackgroundColor3 = Theme.Accent
+					stroke.Color = Theme.Accent
+					label.TextColor3 = Theme.OnAccent
+					if icon then
+						tintIcon(Theme.OnAccent)
+					end
+				end)
+			end
+			AttachTooltip(holder, tooltip)
+		end)
 
 		local searchRecord = self:_Register(name, wrapper)
 		function button:SetText(text)
-			Marquee.text(label, tostring(text))
-			self.Name = label.Text
+			self.Name = tostring(text)
+			if label then Marquee.text(label, self.Name) end
 			searchRecord.Name = self.Name
 			Contact.invalidateSearch()
 		end
@@ -22198,7 +22325,6 @@ end
 			SafeCall(self.Callback)
 		end
 
-		AttachTooltip(holder, options.Tooltip)
 		return button
 	end
 
@@ -22360,420 +22486,8 @@ end
 		end
 
 		local holder = BuildTile(self, options._CollectionCover and 76 or 40)
-		if options._CollectionCover then Padding(holder, 3, 4, 3, 4) else Padding(holder, 0, 7, 0, 10) end
-		if not options._CollectionCover then Row(holder, 8) end
-		local title = not options._CollectionCover and BuildLabelBlock(holder, name, nil)
-		local box = Create("TextButton", {
-			Size = options._CollectionCover and UDim2.fromScale(1, 1) or UDim2.new(0.5, 0, 0, 30),
-			BackgroundColor3 = Theme.Raised,
-			LayoutOrder = 2,
-			Parent = holder,
-		})
-		Round(box, 5)
-		local boxStroke = Stroke(box, Theme.LineStrong, .34)
-		if not options._CollectionCover then Create("UISizeConstraint", { MinSize = Vector2.new(104, 30), MaxSize = Vector2.new(176, 30), Parent = box })
-		end
-		local selectedLabel = Text({
-			Position = UDim2.fromOffset(10, 0),
-			Size = UDim2.new(1, -33, 1, 0),
-			TextSize = 12,
-			TextTruncate = Enum.TextTruncate.AtEnd,
-			Parent = box,
-		})
-		local chevron, tintChevron = Glyph(box, {"chevron-down"}, 14, Theme.TextDim, Fallbacks.Chevron, {
-			AnchorPoint = Vector2.new(.5, .5),
-			Position = UDim2.new(1,-16,.5,0),
-		})
-		local function setChevron(open)
-			Tween(chevron, { Rotation = open and 180 or 0 }, Contact.reduced() and 0 or Motion.Base, Enum.EasingStyle.Quart)
-		end
-		if options._CollectionCover then options._CollectionCover(box, selectedLabel, chevron) end
-
-		local popover = nil
-		local searchBox = nil
-		local scroll = nil
-		local touch = UserInputService.TouchEnabled
-		local rowHeight = touch and 39 or 33
-		local optionRows = {}
-		local selectedValues = {}
-		local oldSingle
-		local noMatches, clearFilter, filterBorder
-		local visibleCount, resizeList
-		local summary
-		if multi and not options._CollectionCover then
-			summary=Text({
-				Name="More", Size=UDim2.fromOffset(27,18), AnchorPoint=Vector2.new(1,.5),
-				Position=UDim2.new(1,-28,.5,0), TextSize = 12, FontFace=Fonts.SemiBold,
-				TextColor3=Theme.Text, BackgroundColor3=Theme.LineStrong,
-				TextXAlignment=Enum.TextXAlignment.Center, BackgroundTransparency=.16,
-				Visible=false,Parent=box,
-			})
-			Round(summary,3)
-		end
-		local listOpen, themeStale = false, false
-
-		local function repaint(option)
-			local row = optionRows[option]
-			if row then row.Render(not listOpen) end
-		end
-
-		local function reconcile()
-			local values = dropdown.Value
-			if not multi then
-				if oldSingle ~= values then
-					local previous = oldSingle
-					oldSingle = values
-					if previous then selectedValues[previous] = nil repaint(previous) end
-					if values then selectedValues[values] = true repaint(values) end
-				end
-				return
-			end
-			local current = {}
-			for _, option in ipairs(values) do current[option] = true end
-			local before = selectedValues
-			selectedValues = current
-			for option in pairs(before) do if not current[option] then repaint(option) end end
-			for option in pairs(current) do if not before[option] then repaint(option) end end
-		end
-
-		local function updateDisplay()
-			local empty
-			local text
-			if multi then
-				empty = #dropdown.Value == 0
-				if empty then
-					text = tostring(options.Placeholder or "None")
-				elseif #dropdown.Value == 1 then
-					text = dropdown.Value[1]
-				else
-					text = tostring(#dropdown.Value) .. " selected"
-				end
-			else
-				empty = dropdown.Value == nil
-				text = empty and tostring(options.Placeholder or "None") or dropdown.Value
-			end
-			if summary then
-				local count=#dropdown.Value
-				summary.Visible=count>1
-				if count>1 then
-					text=dropdown.Value[1]
-					summary.Text=count>100 and "99+" or "+"..(count-1)
-				end
-				selectedLabel.Size=UDim2.new(1,count>1 and -70 or -33,1,0)
-			end
-			Marquee.text(selectedLabel, text)
-			local color = empty and Theme.TextFaint or Theme.Text
-			if selectedLabel.TextColor3 ~= color then selectedLabel.TextColor3 = color end
-			reconcile()
-		end
-
-		local function filterRows()
-			local query = searchBox and string.lower(searchBox.Text) or ""
-			local matches = 0
-			for _, entry in pairs(optionRows) do
-				local visible = query == "" or string.find(entry.Lower, query, 1, true) ~= nil
-				if entry.Row.Visible ~= visible then entry.Row.Visible = visible end
-				if visible then matches += 1 end
-			end
-			if clearFilter then clearFilter.Visible = query ~= "" end
-			noMatches.Text = query ~= "" and "No matches" or "No options"
-			noMatches.Visible = matches == 0
-			visibleCount = matches
-			scroll.CanvasPosition = Vector2.zero
-			if listOpen then
-				resizeList()
-				local x,y = Library:_PlacePopover(popover, box)
-				popover.Target = Vector2.new(x,y)
-				Tween(popover.Frame, {Position = UDim2.fromOffset(x,y)}, Contact.reduced() and 0 or Motion.Fast)
-			end
-		end
-
-		resizeList = function()
-			if not scroll then return end
-			local count = math.clamp(visibleCount or #dropdown.Options,1,maxVisible)
-			local area = Library.PopoverLayer.AbsoluteSize
-			local factor = (Library.Window and Library.Window.Scale) or 1
-			local width = math.max(math.floor(box.AbsoluteSize.X / factor + .5), options.Keybinds and 244 or 206)
-			if touch then
-				factor = math.min(math.max(factor,.94), math.max(.25,(area.X-20)/width))
-			end
-			popover.ListScale = factor
-			popover.Width = math.min(width, math.max(100, math.floor((area.X-16)/factor)))
-			local margin = 18 + (searchable and (touch and 40 or 34) or 0)
-			local available = math.floor(((area.Y-18)/factor-margin)/(rowHeight+2))
-			if touch then
-				local above=box.AbsolutePosition.Y-Library.PopoverLayer.AbsolutePosition.Y
-				local below=area.Y-above-box.AbsoluteSize.Y
-				local rows=math.floor(((math.max(above,below)-15)/factor-margin)/(rowHeight+2))
-				available=math.min(available,math.max(3,rows))
-			end
-			count = math.min(count, math.max(1, available))
-			popover.ListHeight = count*(rowHeight+2)+margin
-			scroll.Size = UDim2.new(1,0,0,count * (rowHeight + 2) + 2)
-		end
-
-
-		local function choose(option, shortcut)
-			if multi then
-				local values = table.clone(dropdown.Value)
-				local index = table.find(values, option)
-				if index then table.remove(values, index) else table.insert(values, option) end
-				dropdown:Set(values)
-			else
-				dropdown:Set(option)
-				if not shortcut and popover then Library:_ClosePopover(popover) end
-			end
-		end
-
-		local function createOption(option, index)
-			local row = Create("TextButton", {
-				Size = UDim2.new(1, 0, 0, rowHeight),
-				BackgroundColor3 = Theme.Tile,
-				BackgroundTransparency = 1,
-				LayoutOrder = index,
-				Parent = scroll,
-			})
-			Round(row, 4)
-			Padding(row, 0, 9, 0, 10)
-			Row(row, 8)
-			PressScale(row)
-			local label = Text({
-				Text = option,
-				Size = UDim2.new(0, 0, 1, 0),
-				TextSize = 13,
-				TextColor3 = Theme.TextDim,
-				TextTruncate = Enum.TextTruncate.AtEnd,
-				LayoutOrder = 1,
-				Parent = row,
-			})
-			Fill(label)
-			local box = nil
-			local boxStroke = nil
-			local check, tintCheck
-			if multi then
-				box = Create("Frame", {
-					Size = UDim2.fromOffset(16,16), BackgroundColor3 = Theme.Raised,
-					LayoutOrder = 2, Parent = row,
-				})
-				Round(box,4)
-				boxStroke = Stroke(box,Theme.LineStrong)
-			end
-			check, tintCheck = Glyph(box or row, {"check"}, multi and 13 or 15,
-				multi and Theme.OnAccent or Theme.Accent, Fallbacks.Dot,
-				box and {AnchorPoint=Vector2.new(.5,.5),Position=UDim2.fromScale(.5,.5)}
-					or {LayoutOrder=2})
-			local optionBind = nil
-			if options.Keybinds == true then
-				optionBind = BuildKeybind(row, 3, {
-					Name = name .. ": " .. option,
-					Default = type(options.KeybindDefaults) == "table" and options.KeybindDefaults[option] or nil,
-					Mode = "Always",
-					OptionAction = true,
-					Trigger = "Press",
-					Callback = function(state)
-						if state == false or dropdown.Locked then
-							return
-						end
-						if multi or dropdown.Value ~= option then choose(option, true) end
-					end,
-					ChangedCallback = function(bound, modifiers)
-						SafeCall(options.KeybindChanged, option, bound, modifiers)
-					end,
-				}, nil, self)
-				row.Destroying:Connect(function()
-					local at = table.find(Library.Keybinds, optionBind)
-					if at then
-						table.remove(Library.Keybinds, at)
-						Library.InputBindings = nil
-					end
-					local inSection = table.find(self.Binds, optionBind)
-					if inSection then
-						table.remove(self.Binds, inSection)
-					end
-					Library:_RefreshKeybindList()
-				end)
-			end
-			local hovering = false
-			local function render(instant)
-				local selected = selectedValues[option] == true
-				local textColor = (selected or hovering) and Theme.Text or Theme.TextDim
-				local bg = selected and Theme.Accent or Theme.Hover
-				local alpha = selected and (hovering and .83 or .90) or (hovering and .22 or 1)
-				local duration = instant and 0 or Motion.Fast
-				check.Visible = selected
-				if instant then tintCheck(multi and Theme.OnAccent or Theme.Accent,0) end
-				Tween(label,{TextColor3=textColor},duration)
-				Tween(row,{BackgroundColor3=bg, BackgroundTransparency=alpha},duration)
-				if box then
-					Tween(box,{BackgroundColor3=selected and Theme.Accent or Theme.Raised},duration)
-					Tween(boxStroke,{Color=selected and Theme.Accent or Theme.LineStrong},duration)
-				end
-			end
-			row.MouseEnter:Connect(function()
-				hovering = true
-				render()
-			end)
-			row.MouseLeave:Connect(function()
-				hovering = false
-				render()
-			end)
-			row.Activated:Connect(function(input)
-				Contact.cue("Click")
-				choose(option)
-				if input and input.UserInputType == Enum.UserInputType.Touch then
-					if multi and listOpen then Marquee.play(label, input, true) end
-					Marquee.play(selectedLabel, input, true)
-				end
-			end)
-			optionRows[option] = { Row = row, Lower = string.lower(option), Render = render }
-			render(true)
-		end
-
-		local function ensurePopover()
-			if popover then
-				return popover
-			end
-			popover = Library:_CreatePopover(180, nil)
-			if not popover then return end
-			if searchable then
-				local searchFrame = Create("Frame", {
-					Size = UDim2.new(1, 0, 0, touch and 38 or 32),
-					BackgroundColor3 = Theme.Raised,
-					LayoutOrder = 1,
-					Parent = popover.Content,
-				})
-				Round(searchFrame, 4)
-				filterBorder = Stroke(searchFrame, Theme.LineStrong, .5)
-				Glyph(searchFrame, { "search" }, 13, Theme.TextFaint, Fallbacks.Search, {
-					AnchorPoint = Vector2.new(0, 0.5),
-					Position = UDim2.new(0, 9, 0.5, 0),
-				})
-				searchBox = Create("TextBox", {
-					Position = UDim2.fromOffset(29, 0),
-					Size = UDim2.new(1, -61, 1, 0),
-					BackgroundTransparency = 1,
-					PlaceholderText = "Search options",
-					PlaceholderColor3 = Theme.TextFaint,
-					TextSize = 12,
-					TextXAlignment = Enum.TextXAlignment.Left,
-					ClearTextOnFocus = false,
-					ClipsDescendants = true,
-					Parent = searchFrame,
-				})
-				clearFilter = Create("TextButton",{
-					Name="ClearFilter", Size=UDim2.new(0,30,1,0), Position=UDim2.new(1,-30,0,0),
-					BackgroundTransparency=1, Visible=false, Parent=searchFrame,
-				})
-				Glyph(clearFilter,{"x"},14,Theme.TextDim,Fallbacks.Cross,{
-					AnchorPoint=Vector2.new(.5,.5), Position=UDim2.fromScale(.5,.5),
-				})
-				clearFilter.Activated:Connect(function()
-					if popover.Open then searchBox.Text="" end
-				end)
-				searchBox.Focused:Connect(function()
-					Tween(filterBorder,{Color=Theme.Accent, Transparency=.3},Motion.Fast)
-				end)
-				searchBox.FocusLost:Connect(function()
-					Tween(filterBorder,{Color=Theme.LineStrong, Transparency=.5},Motion.Fast)
-				end)
-			end
-			scroll = Create("ScrollingFrame", {
-				Size = UDim2.new(1, 0, 0, rowHeight),
-				BackgroundTransparency = 1,
-				ScrollBarThickness = 2,
-				ScrollBarImageColor3 = Theme.LineStrong,
-				CanvasSize = UDim2.new(),
-				AutomaticCanvasSize = Enum.AutomaticSize.Y,
-				ScrollingDirection = Enum.ScrollingDirection.Y,
-				LayoutOrder = 2,
-				Parent = popover.Content,
-			})
-			List(scroll, 2)
-			Padding(scroll, 2, 5, 2, 3)
-			noMatches = Text({
-				Name="EmptyState", Size=UDim2.new(1,0,0,rowHeight), Visible=false,
-				TextColor3=Theme.TextFaint, TextXAlignment=Enum.TextXAlignment.Center, Parent=scroll,
-			})
-			AutoScrollbar(scroll, 2)
-			for index, option in ipairs(dropdown.Options) do
-				createOption(option, index)
-			end
-			resizeList()
-
-			if searchBox then
-				searchBox:GetPropertyChangedSignal("Text"):Connect(filterRows)
-			end
-			popover.FitList = resizeList
-			filterRows()
-			popover.OnBeforeOpen = function()
-				if themeStale then
-					themeStale = false
-					for _, row in pairs(optionRows) do
-						row.Render(true)
-					end
-				end
-				if searchBox then
-					searchBox.Text = ""
-				end
-			end
-			popover.OnOpen = function()
-				listOpen = true
-				Tween(boxStroke, { Color = Theme.Accent, Transparency=.24 }, Motion.Fast)
-				if not multi and dropdown.Value and optionRows[dropdown.Value] then
-					local row = optionRows[dropdown.Value].Row
-					local y = (row.LayoutOrder-1)*(rowHeight+2)
-					local capacity=math.floor(scroll.Size.Y.Offset/(rowHeight+2))
-					local offset=0
-					if row.LayoutOrder>capacity then
-						offset=popover.ListScale*math.max(0,y-math.floor(capacity/2)*(rowHeight+2))
-					end
-					local serial = popover.Token
-					task.defer(function()
-						if popover.Open and popover.Token == serial and scroll.Parent and (not searchBox or searchBox.Text == "") then
-							scroll.CanvasPosition=Vector2.new(0,offset)
-						end
-					end)
-				end
-				setChevron(true)
-				tintChevron(Theme.Accent)
-			end
-			popover.OnClose = function()
-				listOpen = false
-				Tween(boxStroke, {Color=Theme.LineStrong, Transparency=.34}, Motion.Fast)
-				setChevron(false)
-				tintChevron(Theme.TextDim)
-			end
-			return popover
-		end
-		if options.Keybinds == true then
-			ensurePopover()
-		end
-
-		HoverTile(holder, function()
-			if title then Tween(title, { TextColor3 = Theme.Text }, Motion.Fast)
-			end
-		end, function()
-			if title then Tween(title, { TextColor3 = Theme.TextDim }, Motion.Fast)
-			end
-		end)
-		PressScale(box)
-		box.MouseEnter:Connect(function()
-			Tween(box, { BackgroundColor3 = Theme.Hover }, Motion.Fast)
-		end)
-		box.MouseLeave:Connect(function()
-			Tween(box, { BackgroundColor3 = Theme.Raised }, Motion.Fast)
-		end)
-		local function toggleList(input)
-			if dropdown.Locked then return end
-			Library:_OpenPopover(ensurePopover(), box)
-			if input and input.UserInputType == Enum.UserInputType.Touch then
-				Marquee.play(selectedLabel, input, true)
-			end
-			Contact.cue("Click")
-		end
-		box.Activated:Connect(toggleList)
-		holder.Activated:Connect(toggleList)
-
+		local display, refreshRows
+		local tooltip = options.Tooltip
 		function dropdown:Set(value, silent)
 			if multi then
 				self.Value = selection(value)
@@ -22781,7 +22495,7 @@ end
 				self.Value = if value == nil then nil else tostring(value)
 			end
 			SetFlag(self)
-			updateDisplay()
+			if display then display() end
 			if not silent then
 				SafeCall(self.Callback, CloneValue(self.Value))
 			end
@@ -22799,12 +22513,6 @@ end
 		function dropdown:Refresh(newOptions, keepSelection)
 			local ordered, present = uniqueOptions(newOptions)
 			self.Options, optionSet = ordered, present
-			for value, row in pairs(optionRows) do
-				if not present[value] or (options.Keybinds == true and not keepSelection) then
-					row.Row:Destroy()
-					optionRows[value] = nil
-				end
-			end
 			if keepSelection then
 				if multi then
 					self.Value = selection(self.Value)
@@ -22814,36 +22522,459 @@ end
 			else
 				self.Value = multi and {} or nil
 			end
-			if scroll then
-				for index, option in ipairs(self.Options) do
-					local cached=optionRows[option]
-					if not cached then
-						createOption(option,index)
-					elseif cached.Row.LayoutOrder~=index then
-						cached.Row.LayoutOrder=index
-					end
-				end
-				filterRows()
-				resizeList()
-				if listOpen then Library:_ReflowPopovers() end
-			end
+			if refreshRows then refreshRows(present, keepSelection) end
 			SetFlag(self)
-			updateDisplay()
+			if display then display() end
 		end
 
-		OnTheme(function()
-			if not listOpen then
-				themeStale = true
-				return
+		local mount = Contact.stage(self, function()
+			if options._CollectionCover then Padding(holder, 3, 4, 3, 4) else Padding(holder, 0, 7, 0, 10) end
+			if not options._CollectionCover then Row(holder, 8) end
+			local title = not options._CollectionCover and BuildLabelBlock(holder, name, nil)
+			local box = Create("TextButton", {
+				Size = options._CollectionCover and UDim2.fromScale(1, 1) or UDim2.new(0.5, 0, 0, 30),
+				BackgroundColor3 = Theme.Raised,
+				LayoutOrder = 2,
+				Parent = holder,
+			})
+			Round(box, 5)
+			local boxStroke = Stroke(box, Theme.LineStrong, .34)
+			if not options._CollectionCover then Create("UISizeConstraint", { MinSize = Vector2.new(104, 30), MaxSize = Vector2.new(176, 30), Parent = box })
 			end
-			for _, row in pairs(optionRows) do
-				row.Render(true)
+			local selectedLabel = Text({
+				Position = UDim2.fromOffset(10, 0),
+				Size = UDim2.new(1, -33, 1, 0),
+				TextSize = 12,
+				TextTruncate = Enum.TextTruncate.AtEnd,
+				Parent = box,
+			})
+			local chevron, tintChevron = Glyph(box, {"chevron-down"}, 14, Theme.TextDim, Fallbacks.Chevron, {
+				AnchorPoint = Vector2.new(.5, .5),
+				Position = UDim2.new(1,-16,.5,0),
+			})
+			local function setChevron(open)
+				Tween(chevron, { Rotation = open and 180 or 0 }, Contact.reduced() and 0 or Motion.Base, Enum.EasingStyle.Quart)
 			end
-		end)
-		updateDisplay()
+			if options._CollectionCover then options._CollectionCover(box, selectedLabel, chevron) end
+
+			local popover = nil
+			local searchBox = nil
+			local scroll = nil
+			local touch = UserInputService.TouchEnabled
+			local rowHeight = touch and 39 or 33
+			local optionRows = {}
+			local selectedValues = {}
+			local oldSingle
+			local noMatches, clearFilter, filterBorder
+			local visibleCount, resizeList
+			local summary
+			if multi and not options._CollectionCover then
+				summary=Text({
+					Name="More", Size=UDim2.fromOffset(27,18), AnchorPoint=Vector2.new(1,.5),
+					Position=UDim2.new(1,-28,.5,0), TextSize = 12, FontFace=Fonts.SemiBold,
+					TextColor3=Theme.Text, BackgroundColor3=Theme.LineStrong,
+					TextXAlignment=Enum.TextXAlignment.Center, BackgroundTransparency=.16,
+					Visible=false,Parent=box,
+				})
+				Round(summary,3)
+			end
+			local listOpen, themeStale = false, false
+
+			local function repaint(option)
+				local row = optionRows[option]
+				if row then row.Render(not listOpen) end
+			end
+
+			local function reconcile()
+				local values = dropdown.Value
+				if not multi then
+					if oldSingle ~= values then
+						local previous = oldSingle
+						oldSingle = values
+						if previous then selectedValues[previous] = nil repaint(previous) end
+						if values then selectedValues[values] = true repaint(values) end
+					end
+					return
+				end
+				local current = {}
+				for _, option in ipairs(values) do current[option] = true end
+				local before = selectedValues
+				selectedValues = current
+				for option in pairs(before) do if not current[option] then repaint(option) end end
+				for option in pairs(current) do if not before[option] then repaint(option) end end
+			end
+
+			local function updateDisplay()
+				local empty
+				local text
+				if multi then
+					empty = #dropdown.Value == 0
+					if empty then
+						text = tostring(options.Placeholder or "None")
+					elseif #dropdown.Value == 1 then
+						text = dropdown.Value[1]
+					else
+						text = tostring(#dropdown.Value) .. " selected"
+					end
+				else
+					empty = dropdown.Value == nil
+					text = empty and tostring(options.Placeholder or "None") or dropdown.Value
+				end
+				if summary then
+					local count=#dropdown.Value
+					summary.Visible=count>1
+					if count>1 then
+						text=dropdown.Value[1]
+						summary.Text=count>100 and "99+" or "+"..(count-1)
+					end
+					selectedLabel.Size=UDim2.new(1,count>1 and -70 or -33,1,0)
+				end
+				Marquee.text(selectedLabel, text)
+				local color = empty and Theme.TextFaint or Theme.Text
+				if selectedLabel.TextColor3 ~= color then selectedLabel.TextColor3 = color end
+				reconcile()
+			end
+
+			local function filterRows()
+				local query = searchBox and string.lower(searchBox.Text) or ""
+				local matches = 0
+				for _, entry in pairs(optionRows) do
+					local visible = query == "" or string.find(entry.Lower, query, 1, true) ~= nil
+					if entry.Row.Visible ~= visible then entry.Row.Visible = visible end
+					if visible then matches += 1 end
+				end
+				if clearFilter then clearFilter.Visible = query ~= "" end
+				noMatches.Text = query ~= "" and "No matches" or "No options"
+				noMatches.Visible = matches == 0
+				visibleCount = matches
+				scroll.CanvasPosition = Vector2.zero
+				if listOpen then
+					local x,y = Library:_PlacePopover(popover, box)
+					popover.Target = Vector2.new(x,y)
+					Tween(popover.Frame, {Position = UDim2.fromOffset(x,y)}, Contact.reduced() and 0 or Motion.Fast)
+				end
+			end
+
+			resizeList = function()
+				if not scroll then return end
+				local count = math.clamp(visibleCount or #dropdown.Options,1,maxVisible)
+				local area = Library.PopoverLayer.AbsoluteSize
+				local factor = (Library.Window and Library.Window.Scale) or 1
+				local width = math.max(math.floor(box.AbsoluteSize.X / factor + .5), options.Keybinds and 244 or 206)
+				if touch then
+					factor = math.min(math.max(factor,.94), math.max(.25,(area.X-20)/width))
+				end
+				popover.ListScale = factor
+				popover.Width = math.min(width, math.max(100, math.floor((area.X-16)/factor)))
+				local margin = 18 + (searchable and (touch and 40 or 34) or 0)
+				local available = math.floor(((area.Y-18)/factor-margin)/(rowHeight+2))
+				if touch then
+					local above=box.AbsolutePosition.Y-Library.PopoverLayer.AbsolutePosition.Y
+					local below=area.Y-above-box.AbsoluteSize.Y
+					local rows=math.floor(((math.max(above,below)-15)/factor-margin)/(rowHeight+2))
+					available=math.min(available,math.max(3,rows))
+				end
+				count = math.min(count, math.max(1, available))
+				popover.ListHeight = count*(rowHeight+2)+margin
+				scroll.Size = UDim2.new(1,0,0,count * (rowHeight + 2) + 2)
+			end
+
+
+			local function choose(option, shortcut)
+				if multi then
+					local values = table.clone(dropdown.Value)
+					local index = table.find(values, option)
+					if index then table.remove(values, index) else table.insert(values, option) end
+					dropdown:Set(values)
+				else
+					dropdown:Set(option)
+					if not shortcut and popover then Library:_ClosePopover(popover) end
+				end
+			end
+
+			local function createOption(option, index)
+				local row = Create("TextButton", {
+					Size = UDim2.new(1, 0, 0, rowHeight),
+					BackgroundColor3 = Theme.Tile,
+					BackgroundTransparency = 1,
+					LayoutOrder = index,
+					Parent = scroll,
+				})
+				Round(row, 4)
+				Padding(row, 0, 9, 0, 10)
+				Row(row, 8)
+				PressScale(row)
+				local label = Text({
+					Text = option,
+					Size = UDim2.new(0, 0, 1, 0),
+					TextSize = 13,
+					TextColor3 = Theme.TextDim,
+					TextTruncate = Enum.TextTruncate.AtEnd,
+					LayoutOrder = 1,
+					Parent = row,
+				})
+				Fill(label)
+				local box = nil
+				local boxStroke = nil
+				local check, tintCheck
+				if multi then
+					box = Create("Frame", {
+						Size = UDim2.fromOffset(16,16), BackgroundColor3 = Theme.Raised,
+						LayoutOrder = 2, Parent = row,
+					})
+					Round(box,4)
+					boxStroke = Stroke(box,Theme.LineStrong)
+				end
+				check, tintCheck = Glyph(box or row, {"check"}, multi and 13 or 15,
+					multi and Theme.OnAccent or Theme.Accent, Fallbacks.Dot,
+					box and {AnchorPoint=Vector2.new(.5,.5),Position=UDim2.fromScale(.5,.5)}
+						or {LayoutOrder=2})
+				local optionBind = nil
+				if options.Keybinds == true then
+					optionBind = BuildKeybind(row, 3, {
+						Name = name .. ": " .. option,
+						Default = type(options.KeybindDefaults) == "table" and options.KeybindDefaults[option] or nil,
+						Mode = "Always",
+						OptionAction = true,
+						Trigger = "Press",
+						Callback = function(state)
+							if state == false or dropdown.Locked then
+								return
+							end
+							if multi or dropdown.Value ~= option then choose(option, true) end
+						end,
+						ChangedCallback = function(bound, modifiers)
+							SafeCall(options.KeybindChanged, option, bound, modifiers)
+						end,
+					}, nil, self)
+					row.Destroying:Connect(function()
+						local at = table.find(Library.Keybinds, optionBind)
+						if at then
+							table.remove(Library.Keybinds, at)
+							Library.InputBindings = nil
+						end
+						local inSection = table.find(self.Binds, optionBind)
+						if inSection then
+							table.remove(self.Binds, inSection)
+						end
+						Library:_RefreshKeybindList()
+					end)
+				end
+				local hovering = false
+				local function render(instant)
+					local selected = selectedValues[option] == true
+					local textColor = (selected or hovering) and Theme.Text or Theme.TextDim
+					local bg = selected and Theme.Accent or Theme.Hover
+					local alpha = selected and (hovering and .83 or .90) or (hovering and .22 or 1)
+					local duration = instant and 0 or Motion.Fast
+					check.Visible = selected
+					if instant then tintCheck(multi and Theme.OnAccent or Theme.Accent,0) end
+					Tween(label,{TextColor3=textColor},duration)
+					Tween(row,{BackgroundColor3=bg, BackgroundTransparency=alpha},duration)
+					if box then
+						Tween(box,{BackgroundColor3=selected and Theme.Accent or Theme.Raised},duration)
+						Tween(boxStroke,{Color=selected and Theme.Accent or Theme.LineStrong},duration)
+					end
+				end
+				row.MouseEnter:Connect(function()
+					hovering = true
+					render()
+				end)
+				row.MouseLeave:Connect(function()
+					hovering = false
+					render()
+				end)
+				row.Activated:Connect(function(input)
+					Contact.cue("Click")
+					choose(option)
+					if input and input.UserInputType == Enum.UserInputType.Touch then
+						if multi and listOpen then Marquee.play(label, input, true) end
+						Marquee.play(selectedLabel, input, true)
+					end
+				end)
+				optionRows[option] = { Row = row, Lower = string.lower(option), Render = render }
+				render(true)
+			end
+
+			local function ensurePopover()
+				if popover then
+					return popover
+				end
+				popover = Library:_CreatePopover(180, nil)
+				if not popover then return end
+				if searchable then
+					local searchFrame = Create("Frame", {
+						Size = UDim2.new(1, 0, 0, touch and 38 or 32),
+						BackgroundColor3 = Theme.Raised,
+						LayoutOrder = 1,
+						Parent = popover.Content,
+					})
+					Round(searchFrame, 4)
+					filterBorder = Stroke(searchFrame, Theme.LineStrong, .5)
+					Glyph(searchFrame, { "search" }, 13, Theme.TextFaint, Fallbacks.Search, {
+						AnchorPoint = Vector2.new(0, 0.5),
+						Position = UDim2.new(0, 9, 0.5, 0),
+					})
+					searchBox = Create("TextBox", {
+						Position = UDim2.fromOffset(29, 0),
+						Size = UDim2.new(1, -61, 1, 0),
+						BackgroundTransparency = 1,
+						PlaceholderText = "Search options",
+						PlaceholderColor3 = Theme.TextFaint,
+						TextSize = 12,
+						TextXAlignment = Enum.TextXAlignment.Left,
+						ClearTextOnFocus = false,
+						ClipsDescendants = true,
+						Parent = searchFrame,
+					})
+					clearFilter = Create("TextButton",{
+						Name="ClearFilter", Size=UDim2.new(0,30,1,0), Position=UDim2.new(1,-30,0,0),
+						BackgroundTransparency=1, Visible=false, Parent=searchFrame,
+					})
+					Glyph(clearFilter,{"x"},14,Theme.TextDim,Fallbacks.Cross,{
+						AnchorPoint=Vector2.new(.5,.5), Position=UDim2.fromScale(.5,.5),
+					})
+					clearFilter.Activated:Connect(function()
+						if popover.Open then searchBox.Text="" end
+					end)
+					searchBox.Focused:Connect(function()
+						Tween(filterBorder,{Color=Theme.Accent, Transparency=.3},Motion.Fast)
+					end)
+					searchBox.FocusLost:Connect(function()
+						Tween(filterBorder,{Color=Theme.LineStrong, Transparency=.5},Motion.Fast)
+					end)
+				end
+				scroll = Create("ScrollingFrame", {
+					Size = UDim2.new(1, 0, 0, rowHeight),
+					BackgroundTransparency = 1,
+					ScrollBarThickness = 2,
+					ScrollBarImageColor3 = Theme.LineStrong,
+					CanvasSize = UDim2.new(),
+					AutomaticCanvasSize = Enum.AutomaticSize.Y,
+					ScrollingDirection = Enum.ScrollingDirection.Y,
+					LayoutOrder = 2,
+					Parent = popover.Content,
+				})
+				List(scroll, 2)
+				Padding(scroll, 2, 5, 2, 3)
+				noMatches = Text({
+					Name="EmptyState", Size=UDim2.new(1,0,0,rowHeight), Visible=false,
+					TextColor3=Theme.TextFaint, TextXAlignment=Enum.TextXAlignment.Center, Parent=scroll,
+				})
+				AutoScrollbar(scroll, 2)
+				for index, option in ipairs(dropdown.Options) do
+					createOption(option, index)
+				end
+				resizeList()
+
+				if searchBox then
+					searchBox:GetPropertyChangedSignal("Text"):Connect(filterRows)
+				end
+				popover.FitList = resizeList
+				filterRows()
+				popover.OnBeforeOpen = function()
+					if themeStale then
+						themeStale = false
+						for _, row in pairs(optionRows) do
+							row.Render(true)
+						end
+					end
+					if searchBox then
+						searchBox.Text = ""
+					end
+				end
+				popover.OnOpen = function()
+					listOpen = true
+					Tween(boxStroke, { Color = Theme.Accent, Transparency=.24 }, Motion.Fast)
+					if not multi and dropdown.Value and optionRows[dropdown.Value] then
+						local row = optionRows[dropdown.Value].Row
+						local y = (row.LayoutOrder-1)*(rowHeight+2)
+						local capacity=math.floor(scroll.Size.Y.Offset/(rowHeight+2))
+						local offset=0
+						if row.LayoutOrder>capacity then
+							offset=popover.ListScale*math.max(0,y-math.floor(capacity/2)*(rowHeight+2))
+						end
+						local serial = popover.Token
+						task.defer(function()
+							if popover.Open and popover.Token == serial and scroll.Parent and (not searchBox or searchBox.Text == "") then
+								scroll.CanvasPosition=Vector2.new(0,offset)
+							end
+						end)
+					end
+					setChevron(true)
+					tintChevron(Theme.Accent)
+				end
+				popover.OnClose = function()
+					listOpen = false
+					Tween(boxStroke, {Color=Theme.LineStrong, Transparency=.34}, Motion.Fast)
+					setChevron(false)
+					tintChevron(Theme.TextDim)
+				end
+				return popover
+			end
+			if options.Keybinds == true then
+				ensurePopover()
+			end
+
+			HoverTile(holder, function()
+				if title then Tween(title, { TextColor3 = Theme.Text }, Motion.Fast)
+				end
+			end, function()
+				if title then Tween(title, { TextColor3 = Theme.TextDim }, Motion.Fast)
+				end
+			end)
+			PressScale(box)
+			box.MouseEnter:Connect(function()
+				Tween(box, { BackgroundColor3 = Theme.Hover }, Motion.Fast)
+			end)
+			box.MouseLeave:Connect(function()
+				Tween(box, { BackgroundColor3 = Theme.Raised }, Motion.Fast)
+			end)
+			local function toggleList(input)
+				if dropdown.Locked then return end
+				Library:_OpenPopover(ensurePopover(), box)
+				if input and input.UserInputType == Enum.UserInputType.Touch then
+					Marquee.play(selectedLabel, input, true)
+				end
+				Contact.cue("Click")
+			end
+			box.Activated:Connect(toggleList)
+			holder.Activated:Connect(toggleList)
+			display = updateDisplay
+			refreshRows = function(present, keepSelection)
+				for value, row in pairs(optionRows) do
+					if not present[value] or (options.Keybinds == true and not keepSelection) then
+						row.Row:Destroy()
+						optionRows[value] = nil
+					end
+				end
+				if scroll then
+					for index, option in ipairs(dropdown.Options) do
+						local cached=optionRows[option]
+						if not cached then
+							createOption(option,index)
+						elseif cached.Row.LayoutOrder~=index then
+							cached.Row.LayoutOrder=index
+						end
+					end
+					filterRows()
+				if listOpen then Library:_ReflowPopovers() else resizeList() end
+				end
+			end
+			OnTheme(function()
+				if not listOpen then
+					themeStale = true
+					return
+				end
+				for _, row in pairs(optionRows) do
+					row.Render(true)
+				end
+			end)
+			updateDisplay()
+			AttachTooltip(title, tooltip)
+		end, options.Keybinds == true or options._CollectionCover ~= nil)
 		RegisterElement(dropdown)
-		AttachTooltip(title, options.Tooltip)
-		AttachLock(dropdown, holder)
+		AttachLock(dropdown, holder, mount)
 		self:_Register(name, holder)
 		return dropdown
 	end
@@ -22920,62 +23051,67 @@ end
 		}
 
 		local holder = BuildTile(self, 66, "Frame")
-		local title = Text({
-			Position = UDim2.fromOffset(10, 6),
-			Text = name,
-			Size = UDim2.new(1, -20, 0, 20),
-			TextColor3 = Theme.TextDim,
-			TextTruncate = Enum.TextTruncate.AtEnd,
-			Parent = holder,
-		})
-		local box = Create("Frame", {
-			Position = UDim2.fromOffset(8, 30),
-			Size = UDim2.new(1, -16, 0, 30),
-			BackgroundColor3 = Theme.Raised,
-			Parent = holder,
-		})
-		Round(box, 5)
-		local stroke = Stroke(box, Theme.LineStrong,.34)
-		local _, tintIcon = Glyph(box, { options.Icon or "text-cursor-input", "type" }, 14, Theme.TextFaint, nil, {
-			AnchorPoint = Vector2.new(0, 0.5),
-			Position = UDim2.new(0, 9, 0.5, 0),
-		})
-		local input = Create("TextBox", {
-			Position = UDim2.fromOffset(29, 0),
-			Size = UDim2.new(1, -38, 1, 0),
-			BackgroundTransparency = 1,
-			Text = textbox.Value,
-			PlaceholderText = tostring(options.Placeholder or ""),
-			PlaceholderColor3 = Theme.TextFaint,
-			TextSize = 13,
-			TextXAlignment = Enum.TextXAlignment.Left,
-			ClearTextOnFocus = options.ClearOnFocus == true,
-			ClipsDescendants = true,
-			Parent = box,
-		})
+		local input
+		local iconName, placeholder, clearOnFocus, tooltip = options.Icon, options.Placeholder, options.ClearOnFocus, options.Tooltip
+		local mount = Contact.stage(self, function()
+			local title = Text({
+				Position = UDim2.fromOffset(10, 6),
+				Text = name,
+				Size = UDim2.new(1, -20, 0, 20),
+				TextColor3 = Theme.TextDim,
+				TextTruncate = Enum.TextTruncate.AtEnd,
+				Parent = holder,
+			})
+			local box = Create("Frame", {
+				Position = UDim2.fromOffset(8, 30),
+				Size = UDim2.new(1, -16, 0, 30),
+				BackgroundColor3 = Theme.Raised,
+				Parent = holder,
+			})
+			Round(box, 5)
+			local stroke = Stroke(box, Theme.LineStrong,.34)
+			local _, tintIcon = Glyph(box, { iconName or "text-cursor-input", "type" }, 14, Theme.TextFaint, nil, {
+				AnchorPoint = Vector2.new(0, 0.5),
+				Position = UDim2.new(0, 9, 0.5, 0),
+			})
+			input = Create("TextBox", {
+				Position = UDim2.fromOffset(29, 0),
+				Size = UDim2.new(1, -38, 1, 0),
+				BackgroundTransparency = 1,
+				Text = textbox.Value,
+				PlaceholderText = tostring(placeholder or ""),
+				PlaceholderColor3 = Theme.TextFaint,
+				TextSize = 13,
+				TextXAlignment = Enum.TextXAlignment.Left,
+				ClearTextOnFocus = clearOnFocus == true,
+				ClipsDescendants = true,
+				Parent = box,
+			})
 
-		input:GetPropertyChangedSignal("Text"):Connect(function()
-			local filtered = normalize(input.Text)
-			if input.Text ~= filtered then input.Text = filtered end
-		end)
-		HoverTile(holder)
-		input.Focused:Connect(function()
-			Tween(stroke, { Color = Theme.Accent, Transparency=.18 }, Motion.Fast)
-			Tween(title, { TextColor3 = Theme.Text }, Motion.Fast)
-			tintIcon(Theme.Accent)
-		end)
-		input.FocusLost:Connect(function(enterPressed)
-			Tween(stroke, { Color = Theme.LineStrong, Transparency=.34 }, Motion.Fast)
-			Tween(title, { TextColor3 = Theme.TextDim }, Motion.Fast)
-			tintIcon(Theme.TextFaint)
-			textbox.Value = normalize(input.Text)
-			SetFlag(textbox)
-			SafeCall(textbox.Callback, textbox.Value, enterPressed)
+			input:GetPropertyChangedSignal("Text"):Connect(function()
+				local filtered = normalize(input.Text)
+				if input.Text ~= filtered then input.Text = filtered end
+			end)
+			PressScale(holder)
+			input.Focused:Connect(function()
+				Tween(stroke, { Color = Theme.Accent, Transparency=.18 }, Motion.Fast)
+				Tween(title, { TextColor3 = Theme.Text }, Motion.Fast)
+				tintIcon(Theme.Accent)
+			end)
+			input.FocusLost:Connect(function(enterPressed)
+				Tween(stroke, { Color = Theme.LineStrong, Transparency=.34 }, Motion.Fast)
+				Tween(title, { TextColor3 = Theme.TextDim }, Motion.Fast)
+				tintIcon(Theme.TextFaint)
+				textbox.Value = normalize(input.Text)
+				SetFlag(textbox)
+				SafeCall(textbox.Callback, textbox.Value, enterPressed)
+			end)
+			AttachTooltip(title, tooltip)
 		end)
 
 		function textbox:Set(text, silent)
 			self.Value = normalize(text)
-			input.Text = self.Value
+			if input then input.Text = self.Value end
 			SetFlag(self)
 			if not silent then
 				SafeCall(self.Callback, self.Value, false)
@@ -22987,8 +23123,7 @@ end
 		end
 
 		RegisterElement(textbox)
-		AttachTooltip(title, options.Tooltip)
-		AttachLock(textbox, holder)
+		AttachLock(textbox, holder, mount)
 		self:_Register(name, holder)
 		return textbox
 	end
