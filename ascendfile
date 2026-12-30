@@ -2808,13 +2808,14 @@ local Ascend = (function()
 		return gradient
 	end
 
-	local function MakeDraggable(handle, target, onStart)
+	local function MakeDraggable(handle, target, onStart, constrain)
 		local dragger = { Dragging = false, Start = nil, Origin = nil }
 		local function onMove(input)
 			if dragger.Dragging and DragState.Owner == dragger and dragger.Start and dragger.Origin and MovesDrag(dragger.Input, input) then
 				local delta = input.Position - dragger.Start
 				local origin = dragger.Origin
-				target.Position = UDim2.new(origin.X.Scale, origin.X.Offset + delta.X, origin.Y.Scale, origin.Y.Offset + delta.Y)
+				local position = origin + UDim2.fromOffset(delta.X, delta.Y)
+				target.Position = constrain and constrain(position) or position
 			end
 		end
 		function dragger.Begin(input)
@@ -3034,7 +3035,15 @@ local Ascend = (function()
 		local shell, plate, logo = window.Shell, motion.Plate, motion.Logo
 		local size, pos = shell.AbsoluteSize, shell.Position
 		local target = UDim2.new(pos.X.Scale,pos.X.Offset,pos.Y.Scale,pos.Y.Offset + size.Y * .5)
-		local origin = if docked then window.Bubble.Position else target
+		local origin = target
+		if docked then
+			local layer, point = window.BubbleGui, window.Bubble.Position
+			local delta = layer.AbsolutePosition - window.Gui.AbsolutePosition
+			origin = UDim2.fromOffset(
+				delta.X + layer.AbsoluteSize.X * point.X.Scale + point.X.Offset,
+				delta.Y + layer.AbsoluteSize.Y * point.Y.Scale + point.Y.Offset
+			)
+		end
 		local small = if docked then window.Bubble.Size.X.Offset else 6
 		local opacity = window.Opacity
 		local function ease(x)
@@ -6377,7 +6386,11 @@ local Ascend = (function()
 		local windowPosition = DecodePosition(layout.Window)
 		if windowPosition then
 			window.Dragged = true
-			Tween(window.Shell, { Position = windowPosition }, Motion.Slow)
+			if window:_TouchAccess() then
+				window.Shell.Position = window:_FitPosition(windowPosition)
+			else
+				Tween(window.Shell, { Position = windowPosition }, Motion.Slow)
+			end
 		end
 		local bubblePosition = DecodePosition(layout.Bubble)
 		if bubblePosition then
@@ -6686,6 +6699,7 @@ end
 				self.RestoringLayout = true
 				local success, problem = pcall(self._ApplyLayout, self, layout)
 				self.RestoringLayout = false
+				if self.Window then self.Window:_CheckAccess() end
 				if not success then self.Diagnostics.Layout = tostring(problem) end
 			end)
 		elseif data.__Layout ~= nil and not layoutValid then
@@ -10090,6 +10104,20 @@ end
 			Parent = main,
 		})
 
+		window.BubbleGui = Library:Track(Create("ScreenGui", {
+			Name = gui.Name .. "_Reopen",
+			ResetOnSpawn = false,
+			ScreenInsets = Enum.ScreenInsets.DeviceSafeInsets,
+			ClipToDeviceSafeArea = true,
+			ZIndexBehavior = gui.ZIndexBehavior,
+			DisplayOrder = gui.DisplayOrder,
+			Enabled = gui.Enabled,
+			Parent = gui.Parent,
+		}))
+		Connect(gui:GetPropertyChangedSignal("Enabled"), function()
+			window.BubbleGui.Enabled = gui.Enabled
+		end)
+
 		local bubble = Create("TextButton", {
 			Name = "Reopen",
 			AnchorPoint = Vector2.new(0.5, 0.5),
@@ -10098,7 +10126,7 @@ end
 			BackgroundColor3 = Theme.Surface,
 			Visible = false,
 			ZIndex = 40,
-			Parent = gui,
+			Parent = window.BubbleGui,
 		})
 		Round(bubble, 12)
 		local bubbleScale = Create("UIScale", { Scale = 0, Parent = bubble })
@@ -10114,6 +10142,7 @@ end
 		})
 		TrackGradient(bubbleGradient)
 		OnTheme(function()
+			bubble.BackgroundColor3 = Theme.Surface
 			bubbleGradient.Color = ColorSequence.new(Theme.Accent, Theme.Accent2)
 			bubbleGradient.Rotation = Theme.GradientRotation
 		end)
@@ -10177,10 +10206,16 @@ end
 		window.BubbleScale = bubbleScale
 		window.MinimizeGlyph = minimizeGlyph
 
-		Connect(gui:GetPropertyChangedSignal("AbsoluteSize"), function()
+		local function fitBubble()
 			window:_PositionBubble(bubble.Position)
+		end
+		Connect(window.BubbleGui:GetPropertyChangedSignal("AbsoluteSize"), fitBubble)
+		Connect(GuiService:GetPropertyChangedSignal("TopbarInset"), fitBubble)
+		Connect(gui:GetPropertyChangedSignal("AbsoluteSize"), function()
+			if window:_TouchAccess() and window._UpdateScale then window._UpdateScale() end
 		end)
 		Connect(UserInputService:GetPropertyChangedSignal("TouchEnabled"), function()
+			if window._UpdateScale then window._UpdateScale() end
 			if window.Applied == false then window:_SetBubble(true) end
 		end)
 
@@ -10188,8 +10223,11 @@ end
 			window.Dragged = true
 			Library:_CloseAllPopovers()
 		end
-		MakeDraggable(dragZone, shell, markDragged)
-		MakeDraggable(brand, shell, markDragged)
+		local function constrain(position)
+			return window:_FitPosition(position)
+		end
+		MakeDraggable(dragZone, shell, markDragged, constrain)
+		MakeDraggable(brand, shell, markDragged, constrain)
 
 		local function updateScale()
 			local camera = workspace.CurrentCamera
@@ -10216,6 +10254,10 @@ end
 			local fit = math.min((viewport.X - 24) / size.X, (viewport.Y - 72) / height)
 			local scale = math.min(fit, 1) * (window.UserScale or 1)
 			scale = math.clamp(math.min(scale, math.max(fit, 0.32)), 0.32, 2)
+			local bounds = gui.AbsoluteSize
+			if window:_TouchAccess() and bounds.X > 24 and bounds.Y > 24 then
+				scale = math.min(scale, (bounds.X - 12) / size.X, (bounds.Y - 12) / height)
+			end
 			responsive.Scale = scale
 			window.Scale = scale
 			Library:_ApplyOverlayScale(scale)
@@ -10223,6 +10265,7 @@ end
 			if not window.Dragged then
 				shell.Position = UDim2.new(0.5, 0, 0.5, -math.floor(height * scale / 2))
 			end
+			if window:_TouchAccess() then shell.Position = window:_FitPosition(shell.Position) end
 		end
 		window._UpdateScale = updateScale
 		updateScale()
@@ -10268,7 +10311,7 @@ end
 			if gameProcessed then
 				return
 			end
-			if window.ToggleKey and input.KeyCode == window.ToggleKey then
+			if input.UserInputType == Enum.UserInputType.Keyboard and window.ToggleKey and input.KeyCode == window.ToggleKey then
 				window:Toggle()
 			end
 		end)
@@ -10502,6 +10545,13 @@ local file = "ASCEND/AscendVisuals.json"
 local themes = {Glacier = Color3.fromRGB(77, 222, 255), Amethyst = Color3.fromRGB(175, 119, 255), Jade = Color3.fromRGB(83, 255, 183), Ember = Color3.fromRGB(255, 125, 83), Pearl = Color3.fromRGB(224, 233, 255)}
 local choices = {Theme = {"Glacier", "Amethyst", "Jade", "Ember", "Pearl", "Custom", "Rainbow"}, AuraStyle = {"Astral", "Solar", "Mist", "Rift", "Aquatic", "Galactic", "Flame", "Arcane", "Frozen Bloom", "Romantic Bloom", "Flame Crown", "Binary 404", "Sun Eater", "Starweaver", "Conqueror", "Diamond Scythe", "Detonation", "Cipher", "Phantom Arms", "Snowflakes", "Solar Flare", "Thunder", "Timekeeper", "Atomic", "Bubble Trio", "Aether", "Nine Tails", "Heartfire", "Harvest Flame", "Prism Flame", "Orchid", "Power Drop", "Anonymous", "Blind Obsession", "Sanctuary", "Toxic", "Blazing Heart", "Fire Fist", "Dark Tide", "Stormfront", "Clover", "Sand Brush", "Snow Squall", "Void", "Umbral Regent", "Rainkeeper", "Prismatic Mantle", "Glacial Crown", "Scarlet Divide", "Twin Sigils", "Azure Gate", "Celestial"}, Grade = {"Off", "Glacier", "Noir", "Dusk","Honey","Jade","Moonlight","Silver","Faded Film"}, RespawnStyle = {"Phoenix", "Astral", "Rift"}}
 local defaults = {Intro = true, ReduceMotion = false, Theme = "Glacier", Ribbons = false, Relics = false, Echoes = false, Landing = false, Footsteps = false, Aura = false, AuraStyle = "Astral", Grade = "Off", SpeedLines = false, Cursor = false, Intensity = 65, Dash = false, Sigil = false, Respawn = false, RespawnStyle = "Phoenix", Custom = {77, 222, 255}}
+defaults.HUDEnabled=false
+defaults.HUDStyle="Pixel"
+defaults.HUDHotbar=true
+defaults.HUDPosition="Bottom"
+defaults.HUDScale=100
+choices.HUDStyle={"Pixel","Tactical","Arena","Quest"}
+choices.HUDPosition={"Bottom","Top"}
 defaults.UISounds=true
 defaults.UIVolume=34
 defaults.StartupSounds=true
@@ -10747,6 +10797,8 @@ local function valid(key, v)
         return math.clamp(math.round(v),0,100)
     elseif (key=="GradeStrength" or key=="LensShade" or key=="EdgeStrength" or key=="WindForce") and finite(v) then
         return math.clamp(math.round(v),0,key=="WindForce" and 180 or 100)
+    elseif key=="HUDScale" and finite(v) then
+        return math.clamp(math.round(v/5)*5,70,140)
     elseif key=="AspectScale" and finite(v) then
         return math.clamp(math.round(v),25,120)
     elseif (key=="RainRange" or key=="BlossomRange") and finite(v) then
@@ -10978,6 +11030,648 @@ local function curve(points)
     return NumberSequence.new(out)
 end
 local extra={}
+do
+    local hud
+    local core = service("StarterGui")
+    local healthType = Enum.CoreGuiType.Health
+    local packType = Enum.CoreGuiType.Backpack
+    local rgb, offset = Color3.fromRGB, UDim2.fromOffset
+    local white, ink = rgb(247,250,246), rgb(12,15,20)
+    local mint, amber, red = rgb(105,241,194), rgb(255,193,90), rgb(255,77,83)
+    local digits = {Enum.KeyCode.One,Enum.KeyCode.Two,Enum.KeyCode.Three,Enum.KeyCode.Four,Enum.KeyCode.Five,Enum.KeyCode.Six,Enum.KeyCode.Seven,Enum.KeyCode.Eight,Enum.KeyCode.Nine}
+
+    local function panel(parent,name,x,y,w,h,color,alpha)
+        return make("Frame",parent,{Name=name,Position=offset(x,y),Size=offset(w,h),BorderSizePixel=0,BackgroundColor3=color or ink,BackgroundTransparency=alpha or 0})
+    end
+
+    local function text(parent,name,x,y,w,h,font,size,color,align)
+        return make("TextLabel",parent,{Name=name,Position=offset(x,y),Size=offset(w,h),BackgroundTransparency=1,Font=font,TextSize=size,TextColor3=color,Text="",TextXAlignment=align or Enum.TextXAlignment.Center,TextTruncate=Enum.TextTruncate.AtEnd})
+    end
+
+    local function button(parent,name,x,y,w,h)
+        return make("TextButton",parent,{Name=name,Position=offset(x,y),Size=offset(w,h),Text="",BackgroundColor3=ink,BorderSizePixel=0,AutoButtonColor=false})
+    end
+
+    local function useCore(h,kind,replace)
+        if replace then
+            if h.hidden[kind] then return true end
+            local ok,enabled=pcall(core.GetCoreGuiEnabled,core,kind)
+            if ok and enabled and pcall(core.SetCoreGuiEnabled,core,kind,false) then
+                h.hidden[kind]=true
+                return true
+            end
+        elseif h.hidden[kind] then
+            if pcall(core.SetCoreGuiEnabled,core,kind,true) then h.hidden[kind]=nil end
+        end
+        return false
+    end
+
+    function extra.stopHUD()
+        local h=hud
+        if not h then return end
+        hud=nil
+        disconnect(h.links)
+        disconnect(h.avatar)
+        disconnect(h.vitals)
+        disconnect(h.inventory)
+        disconnect(h.items)
+        if h.activeName then h.activeName:Disconnect() end
+        useCore(h,healthType,false)
+        useCore(h,packType,false)
+        destroy(h.gui)
+        for _,tile in pairs(h.tiles) do destroy(tile.image) end
+    end
+
+    local tiles={
+        heart={"000007 190000 ff120c e81d1f ffc0c4 c31412 a81316","..00.00../.1231230./034222231/122222231/052222261/.0522260./..15260../...060.../....0...."},
+        food={"000101 d02528 a51a19 e0a990 ac8762 be8357 9c6c43 5d3e1f 82542d e2d4b0 f7fae7","..00...../.0120..../013140.../0215640../.078660../..07880../...00090./......0A0/......00."},
+        rim={"000100 fdfffd e8f0dd d6e4d6 a9b1a7 2f322f 99ab93 646c63 1f1f1f 415142 788674 c6cfc3","000000000000000000000000/011112132332222223333340/514446444446464646444475/514777777777777777774478/5147................3478/5347................2475/5347................3475/5347................3478/5347................2478/5347................2478/5247................2475/5247................2475/5247................2475/5247................2478/5247................2478/5247................2475/5247................2475/5347................3475/8479................4A98/84A4................4A98/84A244446444444444444A98/84AB4AAAA7AAAAAABAAAAA98/0A9999999999999999979990"},
+        cell={"939393 808080 5c5c5c 414141 cdcbcc a9a9a9","00000000000000000000/12222222222222222212/12................12/12................12/12................12/02................12/12................12/12................12/12................12/12................12/12................12/02................12/12................12/12................12/12................12/12................12/23................23/23................23/22222222242222222223/23333333352323333333"},
+        full={"041c16 213c23 3e6722 60963b 8dc957 355b0f b3eb7f 9ed86e 73a552 93c36f 5a8438","0001111111/2234444335/3467788935/238A338225/0111111110"},
+        dry={"08120c 313e37 1c2922","0000000000/1111111110/1122222110/1111111110/0000000000"},
+        crossbow={"492f18 2f1a00 633f1b fcfcf7 6c6d68 8c5720 d9d9d9 969696 4d463d b06f31 6b541f 8a6b31 110900","............0.../........000120../..334.05522200../..36789000..8.../..475A0.....8.../...82B20....4.../..0500522...4.../..20.00522..4.../.05...22522.4.../.05....225027.../.02.....20A04.../.15......2007.../.2088444474740../............102./.............0C./................"},
+        bow={"4a3a1d 2e240a 826a29 6d5025 4d3609 6d6b65 9b9998 423e3d 846c3b 1b1503","................/...........0000./.......10002332./......04232..1../.....053....1.../....0565...1..../...0565....7..../...035....7...../..02.....7....../..03....7......./..42...7......../.08...7........./.03..7........../.03.7.........../.139............/................"},
+        sword={"113e34 99fff2 abf8ea 08251b 30c6ae 42e4c4 1b604f 228773 00292d 076d5d 47360e 5e4f2b 826a2b 323f38",".............000/............0123/...........01413/..........01413./.........01453../........01453.../..00...05453..../..060.05453...../...0785753....../...077953......./....0603......../...AB300......../..AC..3303....../00B............./303............./D3.............."},
+        gem={"520c23 aa1638 e73356 ff6665 ffc2a6","..000..000../.0333003330./034433333330/034332222230/032222222220/022222222210/.0222222210./..02222210../...022210.../....0210..../.....00....."}
+    }
+    local alphabet="0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+    local numbers={"0E11131519110E","040C040404040E","0E11010204081F","1E01010E01011E","02060A121F0202","1F10101E01011E","0608101E11110E","1F010204080808","0E11110E11110E","0E11110F01020C"}
+    local function glyph(key)
+        local rows={}
+        local data=numbers[tonumber(key)+1]
+        for y=1,9 do
+            rows[y]=table.create(7,".")
+            if y>1 and y<9 then
+                local bits=tonumber(data:sub(y*2-3,y*2-2),16)
+                for x=2,6 do
+                    if bit32.btest(bits,2^(6-x)) then rows[y][x]="1" end
+                end
+            end
+        end
+        for y=1,9 do
+            for x=1,7 do
+                if rows[y][x]=="." and (rows[y][x-1]=="1" or rows[y][x+1]=="1" or y>1 and rows[y-1][x]=="1" or y<9 and rows[y+1][x]=="1") then rows[y][x]="0" end
+            end
+        end
+        for y=1,9 do rows[y]=table.concat(rows[y]) end
+        return {"081008 83ff21",table.concat(rows,"/")}
+    end
+
+    local function stamp(h,parent,key,x,y,unit)
+        local cache=h.tiles[key]
+        if not cache then
+            local src=tiles[key] or glyph(key)
+            local rows=string.split(src[2],"/")
+            local colors={}
+            for i,hex in ipairs(string.split(src[1]," ")) do colors[alphabet:sub(i,i)]=Color3.fromHex(hex) end
+            local w,n=#rows[1],#rows
+            cache={w=w,n=n,colors=colors,rows=rows}
+            h.tiles[key]=cache
+            if not h.basic then
+                local ok=pcall(function()
+                    local size=Vector2.new(w,n)
+                    local image=service("AssetService"):CreateEditableImage({Size=size})
+                    if not image then error("Image budget") end
+                    cache.image=image
+                    local data=buffer.create(w*n*4)
+                    for j,row in ipairs(rows) do
+                        for i=1,w do
+                            local col=colors[row:sub(i,i)]
+                            if col then
+                                local at=((j-1)*w+i-1)*4
+                                buffer.writeu8(data,at,math.round(col.R*255))
+                                buffer.writeu8(data,at+1,math.round(col.G*255))
+                                buffer.writeu8(data,at+2,math.round(col.B*255))
+                                buffer.writeu8(data,at+3,255)
+                            end
+                        end
+                    end
+                    image:WritePixelsBuffer(Vector2.zero,size,data)
+                    cache.content=Content.fromObject(image)
+                end)
+                if not ok then h.basic=true end
+            end
+        end
+        if cache.content then
+            return make("ImageLabel",parent,{Name=key,Position=offset(x,y),Size=offset(cache.w*unit,cache.n*unit),BackgroundTransparency=1,ImageContent=cache.content,ResampleMode=Enum.ResamplerMode.Pixelated})
+        end
+        local frame=panel(parent,key,x,y,cache.w*unit,cache.n*unit,nil,1)
+        local prev={}
+        for j,row in ipairs(cache.rows) do
+            local start=1
+            local line={}
+            while start<=#row do
+                local code=row:sub(start,start)
+                local stop=start+1
+                while row:sub(stop,stop)==code do stop+=1 end
+                if cache.colors[code] then
+                    local id=code..start.."/"..stop
+                    local run=prev[id]
+                    if run then run.Size=run.Size+offset(0,unit)
+                    else run=panel(frame,"Run",(start-1)*unit,(j-1)*unit,(stop-start)*unit,unit,cache.colors[code]) end
+                    line[id]=run
+                end
+                start=stop
+            end
+            prev=line
+        end
+        return frame
+    end
+
+    local function hearts(h,parent,key,step,w,height,unit)
+        h.hearts={}
+        for i=1,10 do
+            local x=(i-1)*step
+            local back=stamp(h,parent,key,x,0,unit)
+            if back:IsA("ImageLabel") then back.ImageColor3=rgb(60,63,66)
+            else for _,r in ipairs(back:GetChildren()) do r.BackgroundColor3=r.BackgroundColor3:Lerp(ink,.8) end end
+            local clip=panel(parent,"Fill",x,0,w,height,nil,1)
+            clip.ClipsDescendants=true
+            stamp(h,clip,key,0,0,unit)
+            h.hearts[i]=clip
+        end
+    end
+
+    local function pixelVitals(h)
+        local root=h.root
+        hearts(h,root,"heart",24,27,27,3)
+        for i=0,9 do stamp(h,root,"food",303+24*i,0,3) end
+        local track=panel(root,"Track",0,30,546,15,rgb(8,20,12))
+        local fill=panel(track,"Vitality",0,0,546,15,nil,1)
+        fill.ClipsDescendants=true
+        fill.ZIndex=2
+        h.fill=fill
+        if h.basic then
+            panel(track,"Base",3,3,540,9,rgb(43,56,49))
+            panel(fill,"Fill",3,3,540,9,rgb(133,198,86))
+            for i=1,17 do panel(track,"Tick",i*30,3,3,9,ink,.5).ZIndex=3 end
+        else
+            for i=0,17 do
+                stamp(h,track,"dry",3+30*i,0,3)
+                stamp(h,fill,"full",3+30*i,0,3)
+            end
+        end
+        h.digits=panel(root,"HP",0,9,546,27,nil,1)
+        h.digits.ZIndex=4
+    end
+
+    local function updateDigits(h,hp)
+        local digits=tostring(math.min(99999,hp))
+        if digits==h.lastHP then return end
+        h.lastHP=digits
+        h.digits:ClearAllChildren()
+        for i=1,#digits do
+            stamp(h,h.digits,digits:sub(i,i),math.floor(273-#digits*9-1.5)+(i-1)*18,0,3)
+        end
+    end
+
+    local function buildVitals(h)
+        if h.pixel then pixelVitals(h) return end
+        local root=h.root
+        local left,right=Enum.TextXAlignment.Left,Enum.TextXAlignment.Right
+        local deck=panel(root,"Vitals",0,0,330,82,nil,1)
+        h.deck=deck
+        if h.style=="Quest" then
+            hearts(h,deck,"gem",30,24,22,2)
+            h.value=text(deck,"HP",2,26,125,26,Enum.Font.Garamond,23,white,left)
+            h.value.TextStrokeTransparency=.25
+            panel(deck,"Gold",3,55,118,2,rgb(242,208,139))
+            local jewel=panel(deck,"Jewel",124,52,8,8,rgb(255,227,160))
+            jewel.Rotation=45
+        elseif h.style=="Arena" then
+            local backdrop=panel(deck,"Health",0,36,321,34,rgb(6,22,42),.23)
+            h.fill=panel(backdrop,"Vitality",0,0,321,34,rgb(118,237,69))
+            h.fill.AnchorPoint=Vector2.new(0,0)
+            make("UIGradient",h.fill,{Rotation=90,Color=ColorSequence.new(white,rgb(130,207,91))})
+            panel(backdrop,"Edge",0,0,321,3,white,.6)
+            panel(backdrop,"Cross",12,14,19,7,white)
+            panel(backdrop,"Cross",18,8,7,19,white)
+            h.value=text(deck,"HP",35,32,270,41,Enum.Font.GothamBlack,25,white,right)
+            h.value.TextStrokeTransparency=.48
+            h.capacity=text(deck,"Maximum",2,5,300,27,Enum.Font.GothamBlack,17,white,left)
+            h.capacity.TextStrokeTransparency=.45
+        else
+            local plate=panel(deck,"Plate",18,8,311,70,rgb(8,16,24),.09)
+            make("UIGradient",plate,{Transparency=NumberSequence.new(0,.44)})
+            local tag=panel(deck,"Portrait",0,4,75,75,rgb(29,45,58))
+            make("UICorner",tag,{CornerRadius=UDim.new(1,0)})
+            make("UIStroke",tag,{Thickness=3,Color=amber})
+            local portrait=make("ImageLabel",tag,{Name="Avatar",BackgroundTransparency=1,Size=UDim2.fromScale(1,1),Image="rbxthumb://type=AvatarHeadShot&id="..player.UserId.."&w=150&h=150"})
+            make("UICorner",portrait,{CornerRadius=UDim.new(1,0)})
+            local tagName=text(deck,"Callsign",90,11,153,27,Enum.Font.GothamBold,17,white,left)
+            tagName.Text=player.DisplayName
+            panel(deck,"Rule",91,38,223,2,amber)
+            h.value=text(deck,"HP",226,7,87,32,Enum.Font.GothamBlack,25,white,right)
+            local track=panel(deck,"Track",91,47,223,17,rgb(53,63,66))
+            h.fill=panel(track,"Vitality",0,0,223,17,white)
+            for i=1,9 do
+                local slash=panel(track,"Divider",i*22.3-1,-1,2,19,ink)
+                slash.Rotation=14
+            end
+        end
+        h.weapon=text(root,"Equipped",0,0,280,28,h.style=="Quest" and Enum.Font.Garamond or Enum.Font.GothamBold,20,white,right)
+        h.weapon.TextStrokeTransparency=.28
+    end
+
+    local function refreshHealth(h)
+        local hum=h.hum
+        if not hum then return end
+        local hp,maximum=math.max(0,hum.Health),hum.MaxHealth
+        local ratio=maximum>0 and math.clamp(hp/maximum,0,1) or 0
+        if h.fill then h.fill.Size=UDim2.fromScale(ratio,1) end
+        if h.pixel then
+            updateDigits(h,math.ceil(hp))
+        else
+            h.value.Text=tostring(math.ceil(hp))
+            if h.style=="Quest" then
+                h.value.Text=h.value.Text.." / "..math.ceil(maximum)
+            elseif h.style=="Arena" then
+                h.capacity.Text="HP   /   "..math.ceil(maximum)
+                h.fill.BackgroundColor3=ratio<=.25 and red or rgb(127,245,70)
+            else
+                h.fill.BackgroundColor3=ratio<=.25 and red or white
+            end
+        end
+        if h.hearts then
+            local count=math.ceil(ratio*20)
+            if h.count==count then return end
+            h.count=count
+            for index,clip in ipairs(h.hearts) do
+                local half=math.clamp(count-2*(index-1),0,2)
+                clip.Size=offset(math.ceil((h.pixel and 27 or 24)*half*.5),h.pixel and 27 or 22)
+            end
+        end
+    end
+
+    local pigments={
+        w=rgb(227,255,254), c=rgb(77,237,228), b=rgb(32,145,164), s=rgb(145,172,192),
+        y=rgb(255,214,99), o=rgb(236,137,52), t=rgb(145,81,49), p=rgb(217,104,249),
+        r=rgb(255,70,81), d=rgb(162,39,68), g=rgb(132,205,52)
+    }
+    local sprites={
+        sword=".......wc/......wcb/.....wcb./....wcb../.y.wcb.../.oycb..../..oy...../.t.oy..../y........",
+        bow="...yyyyyo/..oo...wo/.o....w.o/yo...w..o/t...w..o./t..w..oo./t.w..oo../tw..oo.../oyoo.....",
+        potion="...ooo.../..wwwww../...w.s.../..ww..s../.w.....s./.wwpppps./.wprrrds./.wprddds./..sssss..",
+        axe="....ss.../...swws../..swwwoo./..swsotc./...oot.c./..ot..bc./.ot...bb./ot......./t........",
+        hammer="....wws../...wwsss./....swssb/...ot.ssb/..ot...b./.ot....../ot......./t......../.........",
+        torch=".....y.../....oyy../...oywyo./...oywyo./....oyo../....ot.../...ot..../..ot...../.tt......",
+        apple="....t.gg./....tgg../..rrtrr../.rwrrrrd./.rwrrrrd./.rrrrrdd./.rrrrrdd./..rrrdd../...dd....",
+        shield="....y..../..yywyy../yyccwccyy/ybccwccby/ybccwccby/.ybcwcby./.ybbwbby./..yywyy../....y....",
+        wand="......p../....p.w.p/.....pwp./....wwyww/....oywp./...ot.p../..ot...../.ot....../y........",
+        lantern="...sss.../..s...s../.ooooooo./..twyyt../..tyyyt../..tyoot../..tyoot../.ooooooo./..ttttt.."
+    }
+    sprites.blade=sprites.sword
+    sprites.pickaxe=sprites.axe
+
+    local itemMarks={
+        sword="sword",blade="sword",katana="sword",dagger="pocket-knife",knife="pocket-knife",bow="target",crossbow="crosshair",
+        hammer="hammer",axe="axe",pickaxe="pickaxe",torch="flame",rod="fish",shield="shield",potion="flask-conical",
+        lantern="lamp",wand="wand",apple="leaf",flashlight="flashlight",bomb="bomb",medkit="syringe",wrench="wrench"
+    }
+    local featured={sword="sword",["diamond sword"]="sword",blade="sword",bow="bow",crossbow="crossbow"}
+
+    local function drawItem(h,slot,tool,pixel)
+        local texture=tool and tool.TextureId or ""
+        local name=tool and string.lower(tool.Name) or ""
+        local special=featured[name]
+        if not pixel and texture=="" and itemMarks[name] then texture=IconPack[itemMarks[name]] or "" end
+        local icon=pixel and tool and texture=="" and (special or sprites[name])
+        if slot.sprite~=icon then
+            slot.sprite=icon
+            destroy(slot.pixels)
+            slot.pixels=nil
+            if icon and special then
+                slot.pixels=stamp(h,slot.inner,special,6,6,3)
+            elseif icon then
+                local canvas=panel(slot.inner,"Sprite",0,2,36,36,nil,1)
+                canvas.AnchorPoint=Vector2.new(.5,.5)
+                canvas.Position=UDim2.new(.5,0,.5,2)
+                slot.pixels=canvas
+                for y,row in ipairs(string.split(icon,"/")) do
+                    local x=1
+                    while x<=#row do
+                        local key=row:sub(x,x)
+                        local stop=x+1
+                        while row:sub(stop,stop)==key do stop+=1 end
+                        if pigments[key] then panel(canvas,"Tile",4*(x-1),4*(y-1),4*(stop-x),4,pigments[key]) end
+                        x=stop
+                    end
+                end
+            end
+        end
+        slot.art.Image=texture
+        slot.art.Visible=texture~=""
+        slot.title.Text=tool and not icon and texture=="" and tool.Name or ""
+    end
+
+    local function drawSlots(h)
+        if not h.belt or h.columns==0 then return end
+        disconnect(h.items)
+        local pages=math.max(1,math.ceil(#h.tools/h.columns))
+        h.page=math.clamp(h.page,1,pages)
+        if h.pixel then h.rim.Visible=false end
+        h.prev.Visible=pages>1
+        h.next.Visible=pages>1
+        for i,slot in ipairs(h.slots) do
+            local tool=h.tools[(h.page-1)*h.columns+i]
+            slot.tool=tool
+            slot.box.Visible=i<=h.columns
+            local selected=tool and tool==h.equipped
+            if h.pixel then
+                if selected or i==1 and not h.equipped and h.page==1 then
+                    h.rim.Position=offset((i-1)*60-6,-6)
+                    h.rim.Visible=true
+                end
+            else
+                local arena=h.style=="Arena"
+                local color=arena and rgb(77,173,255) or h.style=="Quest" and rgb(237,209,141) or amber
+                slot.box.BackgroundColor3=selected and white or tool and color or rgb(66,74,86)
+                slot.box.BackgroundTransparency=tool and 0 or .45
+                slot.inner.BackgroundTransparency=tool and 0 or .28
+                slot.inner.BackgroundColor3=arena and tool and (selected and rgb(114,70,230) or rgb(28,108,210)) or selected and rgb(101,69,36) or rgb(12,22,32)
+                slot.number.TextColor3=selected and white or tool and white or color
+                slot.box.Position=offset((i-1)*h.belt.Size.X.Offset/h.columns+2,selected and -5 or 0)
+            end
+            drawItem(h,slot,tool,h.pixel)
+            if tool and i<=h.columns then
+                local function update() drawItem(h,slot,tool,h.pixel) end
+                connect(tool:GetPropertyChangedSignal("Name"),update,h.items)
+                connect(tool:GetPropertyChangedSignal("TextureId"),update,h.items)
+            end
+            slot.box.Selectable=tool~=nil
+        end
+    end
+
+    local function layoutHUD(h)
+        local area=h.gui.AbsoluteSize
+        if area.X<=0 or area.Y<=0 then return end
+        local touch=input.TouchEnabled
+        local top=settings.HUDPosition=="Top"
+        local space=area.X-28
+        if touch and not top and area.X>area.Y then space=math.max(240,area.X-260) end
+        local columns=h.pixel and 9 or (h.style=="Tactical" and 4 or 5)
+        local hasBar=h.belt and (h.hidden[packType] or h.pixel and #h.tools==0)
+        local pages=hasBar and #h.tools>columns
+        local stride=h.pixel and 60 or (h.style=="Tactical" and 86 or 76)
+        local beltWidth=stride*columns
+        local width=math.max(h.pixel and 546 or 540,beltWidth+(pages and 102 or 12))
+        local pref=settings.HUDScale/100
+        local scale=math.min(pref*math.clamp(math.round(area.Y/260),3,5)/3,space/width,area.Y*.4/(h.pixel and 120 or 172))
+        scale=math.max(.1,scale)
+        local wide=not h.pixel and space>=(470+beltWidth+(pages and 102 or 0))*scale
+        local w=wide and math.floor(space/scale)-64 or (h.pixel and 546 or 540)
+        local height=h.pixel and (hasBar and 120 or 45) or (wide and 112 or (hasBar and 178 or 87))
+        local gap=top and 12 or (not hasBar and #h.tools>0 and 84 or (h.pixel and 1 or 18))
+        h.scale.Scale=scale
+        h.root.Size=offset(w,height)
+        h.root.AnchorPoint=Vector2.new(.5,top and 0 or 1)
+        h.root.Position=UDim2.new(.5,0,top and 0 or 1,top and gap or -gap)
+        if h.deck then
+            h.deck.Position=offset(wide and 0 or 5,wide and 23 or 0)
+            h.weapon.Position=offset(w-280-(pages and 51 or 0),wide and 0 or 6)
+            h.weapon.Size=offset(wide and 280 or 200,28)
+            if not wide then h.weapon.Position=offset(w-202,14) end
+        end
+        if not h.belt then return end
+        h.belt.Visible=hasBar==true
+        h.belt.Position=h.pixel and offset(3,54) or offset(wide and w-beltWidth-(pages and 50 or 0) or (w-beltWidth)*.5,wide and 36 or 91)
+        if columns~=h.columns then
+            h.columns=columns
+            h.page=math.ceil((h.equipped and table.find(h.tools,h.equipped) or 1)/columns)
+            local step=stride
+            h.belt.Size=offset(beltWidth,72)
+            h.next.Position=offset(beltWidth+3,4)
+            if not h.pixel then
+                for i,slot in ipairs(h.slots) do
+                    slot.box.Position=offset((i-1)*step+2,0)
+                    slot.box.Size=offset(step-6,h.style=="Tactical" and 67 or 70)
+                    slot.title.TextSize=14
+                    slot.title.Position=offset(3,18)
+                    slot.number.TextSize=14
+                    slot.art.Size=offset(39,39)
+                end
+                for _,b in {h.prev,h.next} do b.Size=offset(44,62) end
+            end
+            drawSlots(h)
+        end
+    end
+
+    local function equip(h,index)
+        if hud~=h or not h.belt.Visible or not h.hum or h.hum.Health<=0 or index>h.columns then return end
+        local tool=h.slots[index].tool
+        if not tool or not tool.Parent then return end
+        if tool.Parent==h.char then
+            h.hum:UnequipTools()
+        elseif tool.Parent==h.pack then
+            h.hum:EquipTool(tool)
+        end
+    end
+
+    local function buildBelt(h)
+        local y=h.pixel and 54 or 70
+        h.belt=panel(h.root,"Hotbar",0,y,540,58,nil,1)
+        if h.pixel then
+            local edge=panel(h.belt,"Edge",-3,-3,546,66,rgb(0,0,0))
+            edge.ZIndex=0
+            h.rim=stamp(h,h.belt,"rim",-6,-6,3)
+            h.rim.ZIndex=4
+            h.rim.Active=false
+        end
+        h.page=1
+        h.slots={}
+        for i=1,9 do
+            local box=button(h.belt,"Slot"..i,(i-1)*60,0,58,58)
+            local inset=h.pixel and 0 or 2
+            local inner=panel(box,"Inset",inset,inset,50,50,ink)
+            inner.Size=UDim2.new(1,-2*inset,1,-2*inset)
+            if h.pixel then
+                box.Size=offset(60,60)
+                box.BackgroundTransparency=1
+                inner.BackgroundTransparency=1
+                panel(inner,"Base",0,0,60,60,rgb(38,36,25))
+                if h.basic then
+                    inner.BackgroundTransparency=0
+                    inner.BackgroundColor3=rgb(143,143,143)
+                    inner.Base.Position=offset(6,6)
+                    inner.Base.Size=offset(48,48)
+                    panel(inner,"Lip",3,3,54,3,rgb(82,82,82))
+                    panel(inner,"Left",3,6,3,48,rgb(81,81,81))
+                    panel(inner,"Right",54,6,3,48,rgb(97,97,97))
+                    panel(inner,"Foot",0,54,60,6,rgb(80,80,80))
+                else
+                    stamp(h,inner,"cell",0,0,3)
+                end
+            else
+                local radius=h.style=="Quest" and 36 or (h.style=="Arena" and 6 or 2)
+                make("UICorner",box,{CornerRadius=UDim.new(0,radius)})
+                make("UICorner",inner,{CornerRadius=UDim.new(0,radius)})
+                make("UIGradient",inner,{Rotation=60,Color=ColorSequence.new(white,rgb(138,155,188))})
+            end
+            local font=h.pixel and Enum.Font.Arcade or Enum.Font.GothamBold
+            local art=make("ImageLabel",inner,{Name="Icon",AnchorPoint=Vector2.new(.5,.5),Position=UDim2.fromScale(.5,.54),Size=offset(39,39),BackgroundTransparency=1,ScaleType=Enum.ScaleType.Fit})
+            local title=text(inner,"Nameplate",3,14,44,33,font,12,white)
+            title.Size=UDim2.new(1,-6,0,33)
+            title.TextWrapped=false
+            local number=text(inner,"Key",3,0,15,16,Enum.Font.Code,14,white)
+            number.Text=tostring(i)
+            number.Visible=not h.pixel
+            if h.style=="Quest" then number.Position=offset(6,6) end
+            if h.pixel then art.Position=UDim2.fromScale(.5,.5) art.Size=offset(48,48) end
+            h.slots[i]={box=box,inner=inner,art=art,title=title,number=number}
+            box.Activated:Connect(function() equip(h,i) end)
+        end
+        local function arrow(x,step)
+            local b=button(h.belt,step<0 and "Previous" or "Next",x,4,44,50)
+            b.Text=step<0 and "<" or ">"
+            b.TextColor3=white
+            b.Font=Enum.Font.GothamBold
+            b.TextSize=21
+            b.Activated:Connect(function()
+                h.page=(h.page-1+step)%math.max(1,math.ceil(#h.tools/h.columns))+1
+                drawSlots(h)
+            end)
+            return b
+        end
+        h.prev=arrow(-47,-1)
+        h.next=arrow(543,1)
+        connect(input.InputBegan,function(key,processed)
+            if processed or not h.belt.Visible or input:GetFocusedTextBox() or ctx.Ascend.Binding or ctx.Ascend.StartupOpen then return end
+            local index=table.find(digits,key.KeyCode)
+            if index and key.KeyCode~=ctx.Window.ToggleKey then equip(h,index) end
+        end,h.links)
+    end
+
+    local function refreshTools(h)
+        local owned,ordered={},{}
+        local active
+        local function collect(container)
+            if not container then return end
+            for _,item in ipairs(container:GetChildren()) do
+                if item:IsA("Tool") then
+                    owned[item]=true
+                    table.insert(ordered,item)
+                    if container==h.char then active=item end
+                end
+            end
+        end
+        collect(h.pack)
+        collect(h.char)
+        local list={}
+        for _,tool in ipairs(h.tools) do
+            if owned[tool] then table.insert(list,tool) owned[tool]=nil end
+        end
+        for _,tool in ipairs(ordered) do
+            if owned[tool] then table.insert(list,tool) end
+        end
+        h.tools=list
+        local changed=h.equipped~=active
+        h.equipped=active
+        local function updateName()
+            if h.weapon then h.weapon.Text=active and active.Name or "" end
+        end
+        updateName()
+        if h.activeName then h.activeName:Disconnect() h.activeName=nil end
+        if active and h.weapon then h.activeName=active:GetPropertyChangedSignal("Name"):Connect(updateName) end
+        if h.belt then
+            useCore(h,packType,h.hum~=nil and #list>0)
+            layoutHUD(h)
+            if active and changed and h.columns>0 then h.page=math.ceil(table.find(list,active)/h.columns) end
+            drawSlots(h)
+        else
+            layoutHUD(h)
+        end
+    end
+
+    local function bindHUD(h)
+        local function schedule()
+            if h.pending then return end
+            h.pending=true
+            task.defer(function()
+                h.pending=false
+                if hud==h then refreshTools(h) end
+            end)
+        end
+        local function vitals()
+            disconnect(h.vitals)
+            h.hum=h.char and h.char:FindFirstChildOfClass("Humanoid")
+            h.root.Visible=h.hum~=nil
+            if h.hum then
+                local function refresh() refreshHealth(h) end
+                connect(h.hum.HealthChanged,refresh,h.vitals)
+                connect(h.hum:GetPropertyChangedSignal("MaxHealth"),refresh,h.vitals)
+                refresh()
+            end
+            useCore(h,healthType,h.hum~=nil)
+            schedule()
+        end
+        local function changed(child)
+            if child:IsA("Humanoid") then vitals()
+            elseif child:IsA("Tool") then schedule() end
+        end
+        local function avatar(char)
+            disconnect(h.avatar)
+            h.char=char
+            if char then
+                connect(char.ChildAdded,changed,h.avatar)
+                connect(char.ChildRemoved,changed,h.avatar)
+            end
+            vitals()
+        end
+        local function backpack()
+            disconnect(h.inventory)
+            h.pack=player:FindFirstChildOfClass("Backpack")
+            if h.pack then
+                connect(h.pack.ChildAdded,changed,h.inventory)
+                connect(h.pack.ChildRemoved,changed,h.inventory)
+            end
+            schedule()
+        end
+        local function packChanged(child)
+            if child:IsA("Backpack") then backpack() end
+        end
+        connect(player.CharacterAdded,avatar,h.links)
+        connect(player.CharacterRemoving,function(old)
+            if old==h.char then avatar(nil) end
+        end,h.links)
+        connect(player.ChildAdded,packChanged,h.links)
+        connect(player.ChildRemoved,packChanged,h.links)
+        connect(h.gui:GetPropertyChangedSignal("AbsoluteSize"),function() layoutHUD(h) end,h.links)
+        connect(input:GetPropertyChangedSignal("TouchEnabled"),function() layoutHUD(h) end,h.links)
+        backpack()
+        avatar(player.Character)
+        layoutHUD(h)
+    end
+
+    function extra.syncHUD()
+        if initializing or not kit.Alive then return end
+        if not settings.HUDEnabled then extra.stopHUD() return end
+        if hud and hud.style==settings.HUDStyle and hud.bar==settings.HUDHotbar then
+            layoutHUD(hud)
+            return
+        end
+        local tools=hud and hud.tools or {}
+        extra.stopHUD()
+        local h={links={},avatar={},vitals={},inventory={},items={},tools=tools,hidden={},tiles={},columns=0,
+            style=settings.HUDStyle,pixel=settings.HUDStyle=="Pixel",bar=settings.HUDHotbar}
+        hud=h
+        local ok,err=pcall(function()
+            h.gui=make("ScreenGui",player:FindFirstChildOfClass("PlayerGui") or ctx.GuiParent,{
+                Name="AscendHUD",ResetOnSpawn=false,DisplayOrder=15,ScreenInsets=Enum.ScreenInsets.CoreUISafeInsets,
+                ZIndexBehavior=Enum.ZIndexBehavior.Sibling})
+            assert(h.gui.Parent,"PlayerGui unavailable")
+            h.root=panel(h.gui,"Status",0,0,540,60,nil,1)
+            h.scale=make("UIScale",h.root,{Scale=1})
+            buildVitals(h)
+            if h.bar then buildBelt(h) end
+            bindHUD(h)
+        end)
+        if not ok then
+            extra.stopHUD()
+            perf.failure("HUD",err)
+        end
+    end
+end
+
 local images={}
 local failures={}
 local function createImage(name)
@@ -17542,6 +18236,7 @@ local function closeIntro(immediate)
     ctx.Ascend.StartupOpen=false
     local ui=ctx.Ascend.ScreenGui
     if ui and ui.Parent and restore~=nil and not Launch.Pending then ui.Enabled=restore end
+    if not Launch.Pending then ctx.Window:_CheckAccess() end
     if overlay and overlay.gui then overlay.gui.Enabled=true end
     if perf.gui then perf.gui.Enabled=true end
 end
@@ -19039,6 +19734,8 @@ function kit:Set(key,value)
                 refreshColors()
             end
         end
+    elseif key=="HUDEnabled" or key=="HUDStyle" or key=="HUDHotbar" or key=="HUDPosition" or key=="HUDScale" then
+        extra.syncHUD()
     elseif key=="Intro" then
     elseif colorKeys[key] or key=="Theme" or key=="Custom" then
 
@@ -19168,6 +19865,7 @@ function kit:MarkReady() self.Ready=true end
 function kit:Destroy()
     if not self.Alive then return end
     if perf.preview then extra.restoreWindow(perf.preview) settings=perf.preview.settings; overrides=perf.preview.overrides or {} perf.preview=nil end
+    extra.stopHUD()
     scene.stop()
     self.Alive=false; destroy(perf.gui); perf.gui=nil; spawnPending=nil; stopSpawn(); save(); closeIntro(true); destroy(introCache); introCache=nil; disconnect(connections); clearWorld(); clearOverlay()
     for _,img in pairs(images) do img:Destroy() end table.clear(images)
@@ -19319,6 +20017,7 @@ function extra.mountPresets(tab)
         stopSpawn()
         scene.reset()
         projection.sync()
+        extra.syncHUD()
         rebuild=true
         overlayDirty=true
 		perf.checkIdle = true
@@ -19416,6 +20115,7 @@ local ok,err=pcall(function()
 	tab = Contact.planVisuals(tab)
     local f=tab:AddSection({Name="Visual Collections",Icon="palette",Toggle=false,Side="Left"})
     local a=tab:AddSection({Name="Movement",Icon="sparkles",Toggle=false,Side="Left"})
+    local hudSection=tab:AddSection({Name="Player HUD",Icon="heart-pulse",Toggle=false,Side="Right"})
     local g=tab:AddSection({Name="Cosmic Effects",Icon="sparkles",Toggle=false,Side="Right"})
     local cosmicLayers=tab:AddSection({Name="Cosmic Layers",Icon="palette",Toggle=false,Side="Right",Collapsed=true})
     local voidPanel=tab:AddSection({Name="Black Hole",Icon="orbit",Toggle=false,Side="Right",Collapsed=true})
@@ -19449,6 +20149,13 @@ local ok,err=pcall(function()
     end
     local function dropdown(section,key,name)
         controls[key]=section:AddDropdown({Name=name,Options=choices[key],Default=settings[key],Flag="EtherealV5_"..key,Callback=function(v) kit:Set(key,v) end})
+    end
+    do
+        toggle(hudSection,"HUDEnabled","Custom HUD","Show your live health and equipped tool")
+        dropdown(hudSection,"HUDStyle","HUD Style")
+        toggle(hudSection,"HUDHotbar","Custom Hotbar","Replace the standard Roblox backpack with a paged tool bar. Tap a slot or use the number keys to equip a tool.")
+        dropdown(hudSection,"HUDPosition","HUD Position")
+        controls.HUDScale=hudSection:AddSlider({Name="HUD Scale",Min=70,Max=140,Increment=5,Suffix="%",Default=settings.HUDScale,Flag="EtherealV5_HUDScale",Callback=function(v) kit:Set("HUDScale",v) end})
     end
     do
         local winter=tab:AddSection({Name="Christmas",Icon="sparkles",Toggle=false,Side="Left"})
@@ -19636,6 +20343,7 @@ local ok,err=pcall(function()
 		kit:Set("Weather", "Off")
 		kit:Set("Aspect", "Native")
 		kit:Set("EdgeGlow", false)
+		kit:Set("HUDEnabled", false)
 	end
 	f:AddButton({Name="Clear All Effects", Icon="wind", Callback=clearEffects})
     toggle(a,"Ribbons","Orbit Ribbons","Tapered speed-reactive luminous ribbons")
@@ -19738,6 +20446,7 @@ local ok,err=pcall(function()
     end})
 	d:AddButton({Name="Disable Gameplay Effects", Icon="sparkles", Callback=clearEffects})
     initializing=false
+    extra.syncHUD()
     pcall(audio.prime)
     connect(player.CharacterRemoving,function(char) if player.Character and player.Character~=char then return end seenCharacter=true; spawnPending=nil; stopSpawn(); removing=char; clearWorld(); character=nil end)
     connect(player.CharacterAdded,function(char)
@@ -19867,6 +20576,9 @@ end
 		else
 			task.defer(mountVisuals)
 		end
+		task.defer(function()
+			if not window.Destroyed then window:_CheckAccess() end
+		end)
 		if self.AutosaveName then self:_ScheduleAutoload() end
 
 		return window
@@ -19895,7 +20607,25 @@ end
 			Library:_CloseAllPopovers()
 		end
 		self.BubbleToken += 1
-		Contact.windowMotion(self, self:_UsesBubble())
+		if self:_TouchAccess() then
+			local ok, problem = pcall(Contact.windowMotion, self, true)
+			if not ok then
+				Library.Diagnostics.WindowMotion = tostring(problem)
+				Contact.stopWindowMotion(self)
+				self.Shell.Visible = state
+				self:_SetBubble(not state)
+			end
+			local token = self.BubbleToken
+			task.delay(0.65, function()
+				if self.Destroyed or token ~= self.BubbleToken then return end
+				if self.Fold and self.Fold.Connection then Contact.stopWindowMotion(self) end
+				if not self.Gui.Enabled or self.Shell.Visible ~= self.Visible or self.Bubble.Visible == self.Visible then
+					self:_CheckAccess()
+				end
+			end)
+		else
+			Contact.windowMotion(self, self:_UsesBubble())
+		end
 		if not state then
 			if self.SearchBox:IsFocused() then
 				self.SearchBox:ReleaseFocus()
@@ -19909,12 +20639,46 @@ end
 		end
 	end
 
+	function Window:_TouchAccess()
+		return UserInputService.TouchEnabled or UserInputService.PreferredInput == Enum.PreferredInput.Touch
+	end
+
+	function Window:_FitPosition(position)
+		if not self:_TouchAccess() then return position end
+		local bounds = self.Gui.AbsoluteSize
+		if bounds.X <= 24 or bounds.Y <= 24 then return position end
+		local half = self.Width * self.Scale * 0.5
+		local height = (self.Minimized and self.HeaderHeight or self.Height) * self.Scale
+		local x = bounds.X * position.X.Scale + position.X.Offset
+		local y = bounds.Y * position.Y.Scale + position.Y.Offset
+		local margin = math.min(half + 6, bounds.X * 0.5)
+		local bottom = math.max(6, bounds.Y - height - 6)
+		if x + half <= 0 or x - half >= bounds.X or y >= bounds.Y or y + self.HeaderHeight * self.Scale <= 0 then
+			return UDim2.new(0.5, 0, 0.5, -math.floor(height * 0.5))
+		end
+		local safeX = math.clamp(x, margin, bounds.X - margin)
+		local safeY = math.clamp(y, 6, bottom)
+		if x == safeX and y == safeY then return position end
+		return UDim2.fromScale(safeX / bounds.X, safeY / bounds.Y)
+	end
+
+	function Window:_CheckAccess()
+		if self.Destroyed or Library.Unloaded or Library.Closing or not self:_TouchAccess() then return end
+		if not self.Gui.Parent or self.Applied == nil or self.PreIntroEnabled ~= nil then return end
+		if Library.StartupOpen or Launch.Pending or self.VisualsKit and self.VisualsKit:_CommittedPreview() then return end
+		if self.Fold and self.Fold.Connection then return end
+		self.Shell.Position = self:_FitPosition(self.Shell.Position)
+		self.Shell.Visible = self.Visible
+		self:_SetBubble(not self.Visible)
+		self.Gui.Enabled = true
+	end
+
 	function Window:_UsesBubble()
-		return UserInputService.TouchEnabled or not self.ToggleKey
+		return self:_TouchAccess() or not self.ToggleKey
 	end
 
 	function Window:_PositionBubble(position, relative)
-		local bounds = self.Gui.AbsoluteSize
+		local bounds = self.BubbleGui.AbsoluteSize
 		local bubble = self.Bubble
 		local size = bubble.Size
 		if bounds.X < size.X.Offset or bounds.Y < size.Y.Offset then
@@ -19922,13 +20686,27 @@ end
 			return
 		end
 		local marginX = math.min(bounds.X * 0.5, size.X.Offset * 0.5 + 8)
-		local marginY = math.min(bounds.Y * 0.5, size.Y.Offset * 0.5 + 8)
+		local marginY = size.Y.Offset * 0.5
 		local x = position.X.Scale * bounds.X + position.X.Offset
 		local y = position.Y.Scale * bounds.Y + position.Y.Offset
 		local safeX = math.clamp(x, marginX, bounds.X - marginX)
 		local safeY = math.clamp(y, marginY, bounds.Y - marginY)
+		local top = GuiService.TopbarInset
+		if safeY - marginY < top.Max.Y then
+			local left = math.max(marginX, top.Min.X + marginX)
+			local right = math.min(bounds.X - marginX, top.Max.X - marginX)
+			if left <= right and y <= top.Max.Y * 0.5 then
+				safeX = math.clamp(safeX, left, right)
+			elseif left > right or safeX < left or safeX > right then
+				safeY = math.min(bounds.Y - marginY, top.Max.Y + marginY)
+			end
+		end
 		if relative or x ~= safeX or y ~= safeY then
-			position = UDim2.fromScale(safeX / bounds.X, safeY / bounds.Y)
+			if safeY <= marginY + 1 then
+				position = UDim2.new(safeX / bounds.X, 0, 0, marginY)
+			else
+				position = UDim2.fromScale(safeX / bounds.X, safeY / bounds.Y)
+			end
 		end
 		bubble.Position = position
 	end
@@ -19953,6 +20731,7 @@ end
 		end
 		if self.Minimized ~= state then Library:QueueAutosave() end
 		self.Minimized = state
+		if self:_TouchAccess() then self.Shell.Position = self:_FitPosition(self.Shell.Position) end
 		if state then
 			Marquee.clear()
 			self.SearchEpoch += 1
