@@ -6381,7 +6381,7 @@ local Ascend = (function()
 		end
 		local bubblePosition = DecodePosition(layout.Bubble)
 		if bubblePosition then
-			window.Bubble.Position = bubblePosition
+			window:_PositionBubble(bubblePosition)
 		end
 		if type(layout.Tab) == "string" then
 			window:SelectTab(layout.Tab)
@@ -10141,12 +10141,7 @@ end
 					bubbleMoved = true
 				end
 				if bubbleMoved then
-					bubble.Position = UDim2.new(
-						bubbleOrigin.X.Scale,
-						bubbleOrigin.X.Offset + delta.X,
-						bubbleOrigin.Y.Scale,
-						bubbleOrigin.Y.Offset + delta.Y
-					)
+					window:_PositionBubble(bubbleOrigin + UDim2.fromOffset(delta.X, delta.Y), true)
 				end
 			end
 		end)
@@ -10181,6 +10176,13 @@ end
 		window.Bubble = bubble
 		window.BubbleScale = bubbleScale
 		window.MinimizeGlyph = minimizeGlyph
+
+		Connect(gui:GetPropertyChangedSignal("AbsoluteSize"), function()
+			window:_PositionBubble(bubble.Position)
+		end)
+		Connect(UserInputService:GetPropertyChangedSignal("TouchEnabled"), function()
+			if window.Applied == false then window:_SetBubble(true) end
+		end)
 
 		local function markDragged()
 			window.Dragged = true
@@ -19893,7 +19895,7 @@ end
 			Library:_CloseAllPopovers()
 		end
 		self.BubbleToken += 1
-		Contact.windowMotion(self, IsTouchOnly() or not self.ToggleKey)
+		Contact.windowMotion(self, self:_UsesBubble())
 		if not state then
 			if self.SearchBox:IsFocused() then
 				self.SearchBox:ReleaseFocus()
@@ -19907,9 +19909,34 @@ end
 		end
 	end
 
+	function Window:_UsesBubble()
+		return UserInputService.TouchEnabled or not self.ToggleKey
+	end
+
+	function Window:_PositionBubble(position, relative)
+		local bounds = self.Gui.AbsoluteSize
+		local bubble = self.Bubble
+		local size = bubble.Size
+		if bounds.X < size.X.Offset or bounds.Y < size.Y.Offset then
+			bubble.Position = position
+			return
+		end
+		local marginX = math.min(bounds.X * 0.5, size.X.Offset * 0.5 + 8)
+		local marginY = math.min(bounds.Y * 0.5, size.Y.Offset * 0.5 + 8)
+		local x = position.X.Scale * bounds.X + position.X.Offset
+		local y = position.Y.Scale * bounds.Y + position.Y.Offset
+		local safeX = math.clamp(x, marginX, bounds.X - marginX)
+		local safeY = math.clamp(y, marginY, bounds.Y - marginY)
+		if relative or x ~= safeX or y ~= safeY then
+			position = UDim2.fromScale(safeX / bounds.X, safeY / bounds.Y)
+		end
+		bubble.Position = position
+	end
+
 	function Window:_SetBubble(state)
 		if self.Fold and self.Fold.Connection then return end
-		local show = state and (IsTouchOnly() or not self.ToggleKey)
+		local show = state and self:_UsesBubble()
+		if show then self:_PositionBubble(self.Bubble.Position) end
 		local running = LastTween[self.BubbleScale]
 		if running then running:Cancel() LastTween[self.BubbleScale] = nil end
 		self.BubbleScale.Scale = if show then 1 else 0
