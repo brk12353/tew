@@ -3530,8 +3530,9 @@ local Ascend = (function()
 	end
 
 	local function placeHint(tip)
-		if not tip.Visible or not Library.ScreenGui then return end
-		local mouse, size, bounds = MousePosition(), tip.AbsoluteSize, Library.ScreenGui.AbsoluteSize
+		local gui = Library.ScreenGui
+		if not tip.Visible or not gui then return end
+		local mouse, size, bounds = MousePosition() - gui.AbsolutePosition, tip.AbsoluteSize, gui.AbsoluteSize
 		local maxX = math.max(8, bounds.X - size.X - 8)
 		local maxY = math.max(8, bounds.Y - size.Y - 8)
 		local x, y = mouse.X + 14, mouse.Y + 18
@@ -3609,7 +3610,7 @@ local Ascend = (function()
 		local gui = Create("ScreenGui", {
 			Name = "Ascend_" .. string.sub(HttpService:GenerateGUID(false), 1, 8),
 			ResetOnSpawn = false,
-			IgnoreGuiInset = false,
+			IgnoreGuiInset = true,
 			ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
 			DisplayOrder = 999,
 		})
@@ -10224,7 +10225,7 @@ end
 			Library:_CloseAllPopovers()
 		end
 		local function constrain(position)
-			return window:_FitPosition(position)
+			return window:_FitPosition(position, true)
 		end
 		MakeDraggable(dragZone, shell, markDragged, constrain)
 		MakeDraggable(brand, shell, markDragged, constrain)
@@ -20643,7 +20644,7 @@ end
 		return UserInputService.TouchEnabled or UserInputService.PreferredInput == Enum.PreferredInput.Touch
 	end
 
-	function Window:_FitPosition(position)
+	function Window:_FitPosition(position, dragging)
 		if not self:_TouchAccess() then return position end
 		local bounds = self.Gui.AbsoluteSize
 		if bounds.X <= 24 or bounds.Y <= 24 then return position end
@@ -20652,13 +20653,13 @@ end
 		local x = bounds.X * position.X.Scale + position.X.Offset
 		local y = bounds.Y * position.Y.Scale + position.Y.Offset
 		local margin = math.min(half + 6, bounds.X * 0.5)
-		local bottom = math.max(6, bounds.Y - height - 6)
-		if x + half <= 0 or x - half >= bounds.X or y >= bounds.Y or y + self.HeaderHeight * self.Scale <= 0 then
+		local bottom = math.max(0, bounds.Y - height - 6)
+		if not dragging and (x + half <= 0 or x - half >= bounds.X or y >= bounds.Y or y + self.HeaderHeight * self.Scale <= 0) then
 			return UDim2.new(0.5, 0, 0.5, -math.floor(height * 0.5))
 		end
 		local safeX = math.clamp(x, margin, bounds.X - margin)
-		local safeY = math.clamp(y, 6, bottom)
-		if x == safeX and y == safeY then return position end
+		local safeY = math.clamp(y, 0, bottom)
+		if not dragging and x == safeX and y == safeY then return position end
 		return UDim2.fromScale(safeX / bounds.X, safeY / bounds.Y)
 	end
 
